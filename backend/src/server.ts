@@ -2,7 +2,7 @@ import { createApp } from './app.js';
 import { env } from './config/env.js';
 import { logger } from './utils/logger.js';
 import prisma from './infra/database/prisma.js';
-import { closeRedisConnection } from './infra/redis/redis.js';
+import { closeRedisConnection, ensureRedisConnection } from './infra/redis/redis.js';
 import { initializeCronJobs, stopCronJobs } from './cron/index.js';
 
 const app = createApp();
@@ -10,6 +10,19 @@ const app = createApp();
 const server = app.listen(env.PORT, () => {
   logger.info(`Asli Cart Backend running in [${env.NODE_ENV}] mode on port ${env.PORT}`);
   logger.info(`Health check available at http://localhost:${env.PORT}/api/v1/health`);
+
+  // Proactively connect singleton Redis client on startup (non-blocking)
+  void ensureRedisConnection()
+    .then((client) => {
+      if (client) {
+        logger.info('Redis connection ready.');
+      } else {
+        logger.warn('Redis unavailable during startup; distributed locks will attempt on-demand initialization.');
+      }
+    })
+    .catch((redisErr: any) => {
+      logger.warn({ err: redisErr?.message }, 'Redis startup connection attempt failed');
+    });
 
   // Initialize background cron schedulers
   try {

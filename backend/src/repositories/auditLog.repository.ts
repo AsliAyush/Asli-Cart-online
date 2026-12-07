@@ -2,14 +2,17 @@ import prisma from '../infra/database/prisma.js';
 import { Prisma } from '@prisma/client';
 
 export class AuditLogRepository {
-  async create(data: {
-    actorUserId?: string | null;
-    action: string;
-    moduleName: string;
-    entityId?: string | null;
-    metadata?: any;
-  }) {
-    return prisma.auditLog.create({
+  async create(
+    data: {
+      actorUserId?: string | null;
+      action: string;
+      moduleName: string;
+      entityId?: string | null;
+      metadata?: any;
+    },
+    db: typeof prisma | Prisma.TransactionClient = prisma
+  ) {
+    return db.auditLog.create({
       data: {
         actorUserId: data.actorUserId,
         action: data.action,

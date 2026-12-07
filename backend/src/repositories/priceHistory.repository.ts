@@ -1,16 +1,20 @@
 import prisma from '../infra/database/prisma.js';
+import { Prisma } from '@prisma/client';
 
 export class PriceHistoryRepository {
-  async create(data: {
-    productId: string;
-    offerId?: string;
-    price: number;
-    originalPrice?: number;
-    discountPercentage?: number;
-    currency?: string;
-    source?: string;
-  }) {
-    return prisma.priceHistory.create({
+  async create(
+    data: {
+      productId: string;
+      offerId?: string;
+      price: number;
+      originalPrice?: number;
+      discountPercentage?: number;
+      currency?: string;
+      source?: string;
+    },
+    db: typeof prisma | Prisma.TransactionClient = prisma
+  ) {
+    return db.priceHistory.create({
       data: {
         productId: data.productId,
         offerId: data.offerId,

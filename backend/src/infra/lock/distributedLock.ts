@@ -1,5 +1,6 @@
 import crypto from 'crypto';
-import { getRedisClient } from '../redis/redis.js';
+import type Redis from 'ioredis';
+import { ensureRedisConnection, getRedisClient } from '../redis/redis.js';
 import { env } from '../../config/env.js';
 import { AppError } from '../../utils/appError.js';
 
@@ -30,7 +31,7 @@ export class DistributedLockManager {
     const instanceCount = Number(process.env.INSTANCE_COUNT) || 1;
 
     if (allowFallback && singleInstance && instanceCount === 1) {
-      if (env.NODE_ENV !== 'test') {
+      if (currentEnv !== 'test') {
         console.warn(
           '[DistributedLock] WARNING: In-memory lock fallback is active in production under verified single-instance override. If scaling beyond 1 replica, REDIS_URL must be configured.'
         );
@@ -39,6 +40,28 @@ export class DistributedLockManager {
     }
 
     return false;
+  }
+
+  /**
+   * Resolves a ready Redis client, explicitly initiating/awaiting connection if still in `'wait'`
+   * or transient handshake state. Never treats non-`'ready'` clients as usable.
+   */
+  private async getReadyRedisClient(): Promise<Redis | null> {
+    const client = getRedisClient();
+    if (!client) {
+      return null;
+    }
+
+    if (client.status === 'ready') {
+      return client;
+    }
+
+    const connected = await ensureRedisConnection(client);
+    if (connected && connected.status === 'ready') {
+      return connected;
+    }
+
+    return null;
   }
 
   /**
@@ -53,9 +76,9 @@ export class DistributedLockManager {
   ): Promise<LockAcquisitionResult> {
     const token = crypto.randomUUID();
     const fullKey = `lock:${resourceKey}`;
-    const redis = getRedisClient();
+    const redis = await this.getReadyRedisClient();
 
-    // 1. Attempt Redis distributed lock if connected
+    // 1. Attempt Redis distributed lock if ready
     if (redis && redis.status === 'ready') {
       try {
         const result = await redis.set(fullKey, token, 'EX', ttlSeconds, 'NX');
@@ -73,8 +96,8 @@ export class DistributedLockManager {
           ttlSeconds,
           resourceKey,
         };
-      } catch (err) {
-        // Fall through to fallback check
+      } catch {
+        // Fall through to fail-closed / fallback guard below
       }
     }
 
@@ -126,7 +149,7 @@ export class DistributedLockManager {
   ): Promise<boolean> {
     if (!token) return false;
     const fullKey = `lock:${resourceKey}`;
-    const redis = getRedisClient();
+    const redis = await this.getReadyRedisClient();
 
     if (redis && redis.status === 'ready') {
       try {
@@ -139,9 +162,15 @@ export class DistributedLockManager {
         `;
         const result = await redis.eval(luaScript, 1, fullKey, token, ttlSeconds);
         return Number(result) === 1;
-      } catch (err) {
-        // Fall back to memory renewal
+      } catch {
+        if (!this.isMemoryFallbackAllowed()) {
+          return false;
+        }
       }
+    }
+
+    if (!this.isMemoryFallbackAllowed()) {
+      return false;
     }
 
     // In-memory renewal: verify ownership AND non-expired status
@@ -172,7 +201,7 @@ export class DistributedLockManager {
   public async releaseLock(resourceKey: string, token: string): Promise<boolean> {
     if (!token) return false;
     const fullKey = `lock:${resourceKey}`;
-    const redis = getRedisClient();
+    const redis = await this.getReadyRedisClient();
 
     if (redis && redis.status === 'ready') {
       try {
@@ -185,9 +214,15 @@ export class DistributedLockManager {
         `;
         const result = await redis.eval(luaScript, 1, fullKey, token);
         return Number(result) === 1;
-      } catch (err) {
-        // Fall back to memory release
+      } catch {
+        if (!this.isMemoryFallbackAllowed()) {
+          return false;
+        }
       }
+    }
+
+    if (!this.isMemoryFallbackAllowed()) {
+      return false;
     }
 
     const existing = this.inMemoryLocks.get(fullKey);
@@ -204,15 +239,21 @@ export class DistributedLockManager {
    */
   public async isLocked(resourceKey: string): Promise<boolean> {
     const fullKey = `lock:${resourceKey}`;
-    const redis = getRedisClient();
+    const redis = await this.getReadyRedisClient();
 
     if (redis && redis.status === 'ready') {
       try {
         const val = await redis.get(fullKey);
         return val !== null;
-      } catch (err) {
-        // Fall back to memory check
+      } catch {
+        if (!this.isMemoryFallbackAllowed()) {
+          return false;
+        }
       }
+    }
+
+    if (!this.isMemoryFallbackAllowed()) {
+      return false;
     }
 
     const existing = this.inMemoryLocks.get(fullKey);
@@ -231,7 +272,7 @@ export class DistributedLockManager {
    */
   public async forceRelease(resourceKey: string): Promise<void> {
     const fullKey = `lock:${resourceKey}`;
-    const redis = getRedisClient();
+    const redis = await this.getReadyRedisClient();
 
     if (redis && redis.status === 'ready') {
       try {

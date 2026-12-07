@@ -25,6 +25,31 @@ const envSchema = z.object({
   FRONTEND_URL: z.string().optional().default('http://localhost:3000'),
   CUELINKS_API_KEY: z.string().optional(),
   CUELINKS_BASE_URL: z.string().url().default('https://developers.cuelinks.com/pub_api/v3'),
+  SERPAPI_ENABLED: z
+    .enum(['true', 'false'])
+    .optional()
+    .default('false')
+    .transform((val) => val === 'true'),
+  SERPAPI_API_KEY: z.string().optional(),
+  SERPAPI_BASE_URL: z.string().url().default('https://serpapi.com'),
+  SERPAPI_TIMEOUT_MS: z
+    .string()
+    .optional()
+    .default('10000')
+    .transform((val) => parseInt(val, 10))
+    .pipe(z.number().int().min(500).max(60000)),
+  SERPAPI_MAX_SEARCH_REQUESTS_PER_RUN: z
+    .string()
+    .optional()
+    .default('1')
+    .transform((val) => parseInt(val, 10))
+    .pipe(z.number().int().min(1).max(5)),
+  SERPAPI_MAX_PRODUCT_LOOKUPS_PER_RUN: z
+    .string()
+    .optional()
+    .default('10')
+    .transform((val) => parseInt(val, 10))
+    .pipe(z.number().int().min(0).max(25)),
 });
 
 const parseEnv = () => {

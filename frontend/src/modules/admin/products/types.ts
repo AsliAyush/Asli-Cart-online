@@ -18,6 +18,14 @@ export interface ProductCreatorSummary {
   email: string;
 }
 
+export type ProductStatus =
+  | "DRAFT"
+  | "PENDING_APPROVAL"
+  | "APPROVED"
+  | "PUBLISHED"
+  | "REJECTED"
+  | "ARCHIVED";
+
 export interface AdminProductListItem {
   id: string;
   name: string;
@@ -28,13 +36,16 @@ export interface AdminProductListItem {
   mainImage: string;
   additionalImages: string[];
   specifications: Record<string, any> | null;
-  status: "DRAFT" | "PENDING_APPROVAL" | "APPROVED" | "REJECTED" | "ARCHIVED";
+  status: ProductStatus;
   isAssignedToSmm: boolean;
   createdById: string;
+  updatedById?: string | null;
   createdAt: string;
   updatedAt: string;
   category: ProductCategorySummary;
   createdBy: ProductCreatorSummary;
+  updatedBy?: ProductCreatorSummary | null;
+  rejectionReason?: string | null;
   _count: {
     offers: number;
   };
@@ -48,6 +59,10 @@ export interface ProductMerchantOffer {
   discountPercentage: number | string;
   currency: string;
   status: string;
+  originalUrl?: string;
+  affiliateUrl?: string | null;
+  isAffiliated?: boolean;
+  availability?: string;
   merchant: {
     id: string;
     name: string;

@@ -259,7 +259,7 @@ describe('Phase 7 End-to-End Business Workflows Integration Test Suite', () => {
         originalPrice: 79900,
         sellingPrice: 69900,
         currency: 'INR',
-        originalUrl: 'https://www.amazon.in/dp/B0CHX1W1XY',
+        originalUrl: 'https://www.amazon.in/dp/B0CHX1W1XZ',
         couponCode: 'AMZFEST1000',
         availability: 'IN_STOCK',
       });

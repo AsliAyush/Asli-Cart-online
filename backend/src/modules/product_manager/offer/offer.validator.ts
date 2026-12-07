@@ -39,6 +39,7 @@ export const createOfferSchema = z.object({
 });
 
 export const updateOfferSchema = z.object({
+  merchantId: z.string().min(1).max(100).optional(),
   title: z.string().min(3).max(255).optional(),
   originalPrice: z.number().min(0).optional(),
   sellingPrice: z.number().min(0).optional(),

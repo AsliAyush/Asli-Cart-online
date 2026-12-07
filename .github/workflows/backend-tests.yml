@@ -1,0 +1,102 @@
+name: Backend Tests & Isolated Integration Verification
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - develop
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-tests.yml'
+  pull_request:
+    branches:
+      - main
+      - master
+      - develop
+    paths:
+      - 'backend/**'
+      - '.github/workflows/backend-tests.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-tests:
+    name: Backend Unit, Integration (PG/Redis) & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    defaults:
+      run:
+        working-directory: backend
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: aslicart_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d aslicart_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+          --health-start-period=5s
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+          --health-start-period=5s
+
+    env:
+      NODE_ENV: test
+      TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/aslicart_test
+      TEST_REDIS_URL: redis://localhost:6379
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/aslicart_test
+      REDIS_URL: redis://localhost:6379
+      JWT_ACCESS_SECRET: ci-isolated-test-jwt-access-secret-min-32-chars
+      JWT_REFRESH_SECRET: ci-isolated-test-jwt-refresh-secret-min-32-chars
+      SERPAPI_ENABLED: 'false'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: backend/package-lock.json
+
+      - name: Install backend dependencies
+        run: npm ci
+
+      - name: Generate Prisma Client
+        run: npx prisma generate
+
+      - name: Run backend unit and mocked API tests
+        run: npm test
+
+      - name: Run isolated PostgreSQL integration tests
+        run: npx vitest run --config vitest.integration.config.ts tests/integration/canonicalPersistence.postgres.integration.test.ts --reporter=verbose
+
+      - name: Run isolated Redis integration tests
+        run: npx vitest run --config vitest.integration.config.ts tests/integration/distributedLock.redis.integration.test.ts --reporter=verbose
+
+      - name: Run TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Run backend production build
+        run: npm run build

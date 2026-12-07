@@ -5,6 +5,7 @@ import { Search, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { useCategories } from "../hooks/use-admin-products";
+import { PRODUCT_STATUS_FILTER_OPTIONS } from "../product-workflow";
 
 interface ProductFiltersProps {
   search: string;
@@ -42,8 +43,10 @@ export function ProductFilters({
         />
         {search && (
           <button
+            type="button"
             onClick={() => onSearchChange("")}
             className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            aria-label="Clear search"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -53,6 +56,7 @@ export function ProductFilters({
       {/* Category Dropdown */}
       <div className="w-full sm:w-48">
         <select
+          aria-label="Filter by category"
           value={categoryId || ""}
           onChange={(e) => onCategoryChange(e.target.value || undefined)}
           className="w-full h-9 px-3 rounded-md border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
@@ -67,18 +71,19 @@ export function ProductFilters({
       </div>
 
       {/* Status Dropdown */}
-      <div className="w-full sm:w-44">
+      <div className="w-full sm:w-48">
         <select
+          aria-label="Filter by product status"
           value={status || ""}
           onChange={(e) => onStatusChange(e.target.value || undefined)}
           className="w-full h-9 px-3 rounded-md border border-input bg-background text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
         >
           <option value="">All Statuses</option>
-          <option value="APPROVED">Approved</option>
-          <option value="PENDING_APPROVAL">Pending Review</option>
-          <option value="DRAFT">Draft</option>
-          <option value="REJECTED">Rejected</option>
-          <option value="ARCHIVED">Archived</option>
+          {PRODUCT_STATUS_FILTER_OPTIONS.map((opt) => (
+            <option key={opt.value} value={opt.value}>
+              {opt.label}
+            </option>
+          ))}
         </select>
       </div>
 
@@ -97,4 +102,3 @@ export function ProductFilters({
     </div>
   );
 }
-

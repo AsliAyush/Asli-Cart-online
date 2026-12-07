@@ -60,6 +60,163 @@ export function createMockStore(): MockStore {
 }
 
 export function buildMockPrisma(store: MockStore) {
+  const matchesNumericFilter = (rawVal: any, filter: any): boolean => {
+    if (filter === undefined || filter === null) return true;
+    const val = Number(rawVal);
+    if (typeof filter === 'number') return val === filter;
+    if (filter.gt !== undefined && !(val > Number(filter.gt))) return false;
+    if (filter.gte !== undefined && !(val >= Number(filter.gte))) return false;
+    if (filter.lt !== undefined && !(val < Number(filter.lt))) return false;
+    if (filter.lte !== undefined && !(val <= Number(filter.lte))) return false;
+    return true;
+  };
+
+  const matchesOfferWhere = (o: any, where?: any): boolean => {
+    if (!where) return true;
+    if (where.AND) {
+      const andList = Array.isArray(where.AND) ? where.AND : [where.AND];
+      if (!andList.every((sub: any) => matchesOfferWhere(o, sub))) return false;
+    }
+    if (where.OR) {
+      const matchesOr = where.OR.some((cond: any) => matchesOfferWhere(o, cond));
+      if (!matchesOr) return false;
+    }
+    if (where.id) {
+      if (typeof where.id === 'string' && o.id !== where.id) return false;
+      if (typeof where.id === 'object') {
+        if (where.id.not !== undefined && o.id === where.id.not) return false;
+        if (where.id.gt !== undefined && !(o.id > where.id.gt)) return false;
+      }
+    }
+    if (where.productId && o.productId !== where.productId) return false;
+    if (where.merchantId && o.merchantId !== where.merchantId) return false;
+    if (where.status) {
+      if (typeof where.status === 'string' && o.status !== where.status) return false;
+      if (typeof where.status === 'object') {
+        if (Array.isArray(where.status.in) && !where.status.in.includes(o.status)) return false;
+        if (Array.isArray(where.status.notIn) && where.status.notIn.includes(o.status)) return false;
+      }
+    }
+    if (where.availability && o.availability !== where.availability) return false;
+    if (where.conversionStatus && o.conversionStatus !== where.conversionStatus) return false;
+    if (where.isAffiliated !== undefined && o.isAffiliated !== where.isAffiliated) return false;
+    if (where.endDate === null && o.endDate != null) return false;
+    if (where.endDate && typeof where.endDate === 'object') {
+      if (where.endDate.gte !== undefined) {
+        if (!o.endDate || new Date(o.endDate).getTime() < new Date(where.endDate.gte).getTime()) {
+          return false;
+        }
+      }
+      if (where.endDate.gt !== undefined) {
+        if (!o.endDate || new Date(o.endDate).getTime() <= new Date(where.endDate.gt).getTime()) {
+          return false;
+        }
+      }
+    }
+    if (where.sellingPrice && !matchesNumericFilter(o.sellingPrice, where.sellingPrice)) return false;
+    if (where.originalPrice && !matchesNumericFilter(o.originalPrice, where.originalPrice)) return false;
+    if (where.discountPercentage && !matchesNumericFilter(o.discountPercentage, where.discountPercentage)) {
+      return false;
+    }
+    if (where.originalUrl?.contains) {
+      const needle = where.originalUrl.contains.toLowerCase();
+      if (!o.originalUrl || !o.originalUrl.toLowerCase().includes(needle)) return false;
+    }
+    if (where.originalUrl?.not !== undefined) {
+      if ((o.originalUrl ?? null) === where.originalUrl.not) return false;
+    }
+    if (where.canonicalKey !== undefined) {
+      if (where.canonicalKey === null) {
+        if (o.canonicalKey != null) return false;
+      } else if (typeof where.canonicalKey === 'string') {
+        if (o.canonicalKey !== where.canonicalKey) return false;
+      }
+    }
+    if (where.merchant) {
+      const merch = store.merchants.find((m) => m.id === o.merchantId);
+      if (!merch) return false;
+      if (where.merchant.isActive !== undefined && Boolean(merch.isActive) !== Boolean(where.merchant.isActive)) {
+        return false;
+      }
+      if (where.merchant.OR) {
+        const matchesMerchOr = where.merchant.OR.some(
+          (cond: any) =>
+            (cond.slug && merch.slug === cond.slug) || (cond.id && merch.id === cond.id)
+        );
+        if (!matchesMerchOr) return false;
+      }
+    }
+    return true;
+  };
+
+  const matchesProductWhere = (p: any, where?: any): boolean => {
+    if (!where) return true;
+    if (where.AND) {
+      const andList = Array.isArray(where.AND) ? where.AND : [where.AND];
+      if (!andList.every((sub: any) => matchesProductWhere(p, sub))) return false;
+    }
+    if (where.id && p.id !== where.id) return false;
+    if (where.slug && p.slug !== where.slug) return false;
+    if (where.categoryId && p.categoryId !== where.categoryId) return false;
+    if (where.status && p.status !== where.status) return false;
+    if (where.isAssignedToSmm !== undefined && p.isAssignedToSmm !== where.isAssignedToSmm) {
+      return false;
+    }
+    if (where.brand?.contains) {
+      if (!p.brand || !p.brand.toLowerCase().includes(where.brand.contains.toLowerCase())) {
+        return false;
+      }
+    }
+    if (where.category?.OR) {
+      const cat = store.categories.find((c) => c.id === p.categoryId);
+      if (!cat) return false;
+      const matchesCat = where.category.OR.some(
+        (cond: any) => (cond.slug && cat.slug === cond.slug) || (cond.id && cat.id === cond.id)
+      );
+      if (!matchesCat) return false;
+    }
+    if (where.offers?.some) {
+      const hasMatchingOffer = store.offers.some(
+        (o) => o.productId === p.id && matchesOfferWhere(o, where.offers.some)
+      );
+      if (!hasMatchingOffer) return false;
+    }
+    if (where.OR) {
+      const matches = where.OR.some((cond: any) => {
+        if (cond.id && p.id === cond.id) return true;
+        if (cond.slug && p.slug === cond.slug) return true;
+        if (cond.name?.contains && p.name?.toLowerCase().includes(cond.name.contains.toLowerCase())) {
+          return true;
+        }
+        if (
+          cond.description?.contains &&
+          p.description?.toLowerCase().includes(cond.description.contains.toLowerCase())
+        ) {
+          return true;
+        }
+        if (cond.brand?.contains && p.brand?.toLowerCase().includes(cond.brand.contains.toLowerCase())) {
+          return true;
+        }
+        return false;
+      });
+      if (!matches) return false;
+    }
+    return true;
+  };
+
+  const mapFilteredOffersForProduct = (productId: string, offerWhere?: any, offerOrderBy?: any) => {
+    let list = store.offers.filter(
+      (o) => o.productId === productId && matchesOfferWhere(o, offerWhere)
+    );
+    if (offerOrderBy?.sellingPrice === 'asc') {
+      list = [...list].sort((a, b) => Number(a.sellingPrice) - Number(b.sellingPrice));
+    }
+    return list.map((o) => ({
+      ...o,
+      merchant: store.merchants.find((m) => m.id === o.merchantId),
+    }));
+  };
+
   const mockPrisma = {
     user: {
       findUnique: async ({ where, include }: any) => {
@@ -267,13 +424,23 @@ export function buildMockPrisma(store: MockStore) {
       },
     },
     category: {
-      findMany: async () =>
-        store.categories.map((c) => ({
+      findMany: async ({ where, select }: any = {}) => {
+        const cats = store.categories.filter((c) => {
+          if (where?.isActive !== undefined && Boolean(c.isActive) !== Boolean(where.isActive)) {
+            return false;
+          }
+          return true;
+        });
+        const productWhere = select?._count?.select?.products?.where || { status: 'PUBLISHED' };
+        return cats.map((c) => ({
           ...c,
           _count: {
-            products: store.products.filter((p) => p.categoryId === c.id && p.status === 'PUBLISHED').length,
+            products: store.products.filter(
+              (p) => p.categoryId === c.id && matchesProductWhere(p, productWhere)
+            ).length,
           },
-        })),
+        }));
+      },
       findUnique: async ({ where }: any) => {
         if (where.id) return store.categories.find((c) => c.id === where.id) || null;
         if (where.slug) return store.categories.find((c) => c.slug === where.slug) || null;
@@ -289,33 +456,15 @@ export function buildMockPrisma(store: MockStore) {
       },
     },
     product: {
-      findMany: async ({ where, skip = 0, take = 10 }: any) => {
-        let items = store.products.filter((p) => {
-          if (where?.categoryId && p.categoryId !== where.categoryId) return false;
-          if (where?.status && p.status !== where.status) return false;
-          if (where?.isAssignedToSmm !== undefined && p.isAssignedToSmm !== where.isAssignedToSmm) return false;
-          if (where?.brand && !p.brand?.toLowerCase().includes(where.brand.contains?.toLowerCase() || '')) return false;
-          if (where?.OR) {
-            const matches = where.OR.some((cond: any) => {
-              if (cond.name?.contains) return p.name.toLowerCase().includes(cond.name.contains.toLowerCase());
-              if (cond.description?.contains) return p.description?.toLowerCase().includes(cond.description.contains.toLowerCase());
-              if (cond.brand?.contains) return p.brand?.toLowerCase().includes(cond.brand.contains.toLowerCase());
-              return false;
-            });
-            if (!matches) return false;
-          }
-          return true;
-        });
+      findMany: async ({ where, select, include, skip = 0, take = 10 }: any) => {
+        const items = store.products.filter((p) => matchesProductWhere(p, where));
+        const offerWhere = select?.offers?.where ?? include?.offers?.where;
+        const offerOrderBy = select?.offers?.orderBy ?? include?.offers?.orderBy;
 
         return items.slice(skip, skip + take).map((p) => {
           const category = store.categories.find((c) => c.id === p.categoryId);
           const createdBy = store.users.find((u) => u.id === p.createdById);
-          const offers = store.offers
-            .filter((o) => o.productId === p.id)
-            .map((o) => ({
-              ...o,
-              merchant: store.merchants.find((m) => m.id === o.merchantId),
-            }));
+          const offers = mapFilteredOffersForProduct(p.id, offerWhere, offerOrderBy);
           return {
             ...p,
             category,
@@ -325,38 +474,27 @@ export function buildMockPrisma(store: MockStore) {
           };
         });
       },
-      findFirst: async ({ where }: any) => {
-        const p = store.products.find((prod) => {
-          if (where.status && prod.status !== where.status) return false;
-          if (where.OR) {
-            return where.OR.some((cond: any) => (cond.id && prod.id === cond.id) || (cond.slug && prod.slug === cond.slug));
-          }
-          if (where.id && prod.id !== where.id) return false;
-          if (where.slug && prod.slug !== where.slug) return false;
-          return true;
-        });
+      findFirst: async ({ where, include, select }: any) => {
+        const p = store.products.find((prod) => matchesProductWhere(prod, where));
         if (!p) return null;
+        const offerWhere = select?.offers?.where ?? include?.offers?.where;
+        const offerOrderBy = select?.offers?.orderBy ?? include?.offers?.orderBy;
         return {
           ...p,
           category: store.categories.find((c) => c.id === p.categoryId),
-          offers: store.offers
-            .filter((o) => o.productId === p.id)
-            .map((o) => ({
-              ...o,
-              merchant: store.merchants.find((m) => m.id === o.merchantId),
-            })),
+          offers: mapFilteredOffersForProduct(p.id, offerWhere, offerOrderBy),
         };
       },
-      findUnique: async ({ where }: any) => {
-        const p = store.products.find((prod) => (where.id ? prod.id === where.id : prod.slug === where.slug));
+      findUnique: async ({ where, include, select }: any) => {
+        const p = store.products.find((prod) => matchesProductWhere(prod, where));
         if (!p) return null;
+        const offerWhere = select?.offers?.where ?? include?.offers?.where;
+        const offerOrderBy = select?.offers?.orderBy ?? include?.offers?.orderBy;
         return {
           ...p,
           category: store.categories.find((c) => c.id === p.categoryId),
           createdBy: store.users.find((u) => u.id === p.createdById),
-          offers: store.offers
-            .filter((o) => o.productId === p.id)
-            .map((o) => ({ ...o, merchant: store.merchants.find((m) => m.id === o.merchantId) })),
+          offers: mapFilteredOffersForProduct(p.id, offerWhere, offerOrderBy),
           priceHistories: store.priceHistories.filter((ph) => ph.productId === p.id),
         };
       },
@@ -402,27 +540,25 @@ export function buildMockPrisma(store: MockStore) {
         };
       },
       count: async ({ where }: any = {}) => {
-        return store.products.filter((p) => {
-          if (where?.status && p.status !== where.status) return false;
-          if (where?.isAssignedToSmm !== undefined && p.isAssignedToSmm !== where.isAssignedToSmm) return false;
-          return true;
-        }).length;
+        return store.products.filter((p) => matchesProductWhere(p, where)).length;
       },
     },
     offer: {
       findMany: async ({ where, orderBy, skip = 0, take = 10 }: any) => {
-        let items = store.offers.filter((o) => {
-          if (where?.productId && o.productId !== where.productId) return false;
-          if (where?.merchantId && o.merchantId !== where.merchantId) return false;
-          if (where?.status && o.status !== where.status) return false;
-          if (where?.conversionStatus && o.conversionStatus !== where.conversionStatus) return false;
-          if (where?.isAffiliated !== undefined && o.isAffiliated !== where.isAffiliated) return false;
-          return true;
-        });
-        if (orderBy?.sellingPrice === 'asc') {
-          items.sort((a, b) => Number(a.sellingPrice) - Number(b.sellingPrice));
-        } else if (orderBy?.discountPercentage === 'desc') {
-          items.sort((a, b) => Number(b.discountPercentage) - Number(a.discountPercentage));
+        let items = store.offers.filter((o) => matchesOfferWhere(o, where));
+        const orderList = Array.isArray(orderBy) ? orderBy : orderBy ? [orderBy] : [];
+        for (const ord of orderList) {
+          if (ord?.sellingPrice === 'asc') {
+            items.sort((a, b) => Number(a.sellingPrice) - Number(b.sellingPrice));
+          } else if (ord?.discountPercentage === 'desc') {
+            items.sort((a, b) => Number(b.discountPercentage) - Number(a.discountPercentage));
+          } else if (ord?.createdAt === 'desc') {
+            items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+          } else if (ord?.id === 'asc') {
+            items.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+          } else if (ord?.id === 'desc') {
+            items.sort((a, b) => (b.id < a.id ? -1 : b.id > a.id ? 1 : 0));
+          }
         }
         return items.slice(skip, skip + take).map((o) => ({
           ...o,
@@ -430,6 +566,24 @@ export function buildMockPrisma(store: MockStore) {
           merchant: store.merchants.find((m) => m.id === o.merchantId),
           createdBy: store.users.find((u) => u.id === o.createdById),
         }));
+      },
+      findFirst: async ({ where, orderBy }: any = {}) => {
+        let items = store.offers.filter((o) => matchesOfferWhere(o, where));
+        const orderList = Array.isArray(orderBy) ? orderBy : orderBy ? [orderBy] : [];
+        for (const ord of orderList) {
+          if (ord?.id === 'asc') {
+            items.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+          } else if (ord?.createdAt === 'desc') {
+            items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+          }
+        }
+        const first = items[0];
+        if (!first) return null;
+        return {
+          ...first,
+          product: store.products.find((p) => p.id === first.productId),
+          merchant: store.merchants.find((m) => m.id === first.merchantId),
+        };
       },
       findUnique: async ({ where }: any) => {
         const o = store.offers.find((off) => off.id === where.id);
@@ -455,6 +609,8 @@ export function buildMockPrisma(store: MockStore) {
           currency: data.currency || 'INR',
           couponCode: data.couponCode || null,
           originalUrl: data.originalUrl,
+          canonicalKey: data.canonicalKey ?? null,
+          canonicalUrl: data.canonicalUrl ?? null,
           affiliateUrl: data.affiliateUrl || null,
           affiliateProvider: data.affiliateProvider || null,
           conversionStatus: data.conversionStatus || 'PENDING',
@@ -482,7 +638,12 @@ export function buildMockPrisma(store: MockStore) {
       update: async ({ where, data }: any) => {
         const offer = store.offers.find((o) => o.id === where.id);
         if (!offer) throw new Error('Offer not found');
-        Object.assign(offer, data);
+        const nextData = { ...data };
+        if (nextData.merchant?.connect?.id) {
+          nextData.merchantId = nextData.merchant.connect.id;
+          delete nextData.merchant;
+        }
+        Object.assign(offer, nextData);
         offer.updatedAt = new Date();
         return {
           ...offer,
@@ -579,6 +740,14 @@ export function buildMockPrisma(store: MockStore) {
         return null;
       },
       create: async ({ data }: any) => {
+        const duplicate = store.discoveredProducts.find(
+          (d) => d.merchantId === data.merchantId && d.externalId === data.externalId
+        );
+        if (duplicate) {
+          const err: any = new Error('Unique constraint failed on the fields: (`merchantId`,`externalId`)');
+          err.code = 'P2002';
+          throw err;
+        }
         const dp = {
           id: `disc-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
           ...data,
@@ -780,11 +949,15 @@ export function buildMockPrisma(store: MockStore) {
       },
     },
     wishlist: {
-      findUnique: async ({ where }: any) => {
+      findUnique: async ({ where, include }: any) => {
         let wishlist: any = null;
         if (where.customerId) wishlist = store.wishlists.find((w) => w.customerId === where.customerId);
         if (where.id) wishlist = store.wishlists.find((w) => w.id === where.id);
         if (!wishlist) return null;
+
+        const offerWhere = include?.items?.include?.product?.include?.offers?.where || {
+          status: 'PUBLISHED',
+        };
 
         const items = store.wishlistItems
           .filter((wi) => wi.wishlistId === wishlist.id)
@@ -792,12 +965,7 @@ export function buildMockPrisma(store: MockStore) {
             const product = store.products.find((p) => p.id === wi.productId);
             const category = product ? store.categories.find((c) => c.id === product.categoryId) : null;
             const offers = product
-              ? store.offers
-                  .filter((o) => o.productId === product.id && o.status === 'PUBLISHED')
-                  .map((o) => {
-                    const merchant = store.merchants.find((m) => m.id === o.merchantId);
-                    return { ...o, merchant };
-                  })
+              ? mapFilteredOffersForProduct(product.id, offerWhere)
               : [];
 
             return {
@@ -1212,7 +1380,22 @@ export function buildMockPrisma(store: MockStore) {
       count: async () => store.cuelinksTransactionSyncLogs.length,
     },
     $queryRaw: async () => [{ '1': 1 }],
-    $transaction: async (cb: any) => cb(mockPrisma),
+    $transaction: async (cb: any) => {
+      const snapshot: Record<string, any[]> = {};
+      for (const key of Object.keys(store) as Array<keyof MockStore>) {
+        if (Array.isArray(store[key])) {
+          snapshot[key] = structuredClone(store[key]);
+        }
+      }
+      try {
+        return await cb(mockPrisma);
+      } catch (err) {
+        for (const key of Object.keys(snapshot) as Array<keyof MockStore>) {
+          store[key].splice(0, store[key].length, ...snapshot[key]);
+        }
+        throw err;
+      }
+    },
     $disconnect: async () => {},
   };
 

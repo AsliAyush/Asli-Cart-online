@@ -22,13 +22,20 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { AdminOfferListItem } from "../types";
 import { OfferDetailsDialog } from "./offer-details-dialog";
-import { OfferStatusModal } from "./offer-status-modal";
+import {
+  OfferStatusModal,
+  type OfferLifecycleActionType,
+} from "./offer-status-modal";
+import { getOfferAllowedActions } from "../offer-workflow";
+import { useAuthStore } from "@/stores/auth-store";
 import {
   MoreHorizontal,
   Eye,
   CheckCircle2,
   Clock,
   PauseCircle,
+  XCircle,
+  Globe,
   Tag,
   ChevronLeft,
   ChevronRight,
@@ -54,8 +61,11 @@ export function OfferTable({
   limit,
   onPageChange,
 }: OfferTableProps) {
+  const user = useAuthStore((state) => state.user);
   const [selectedOfferId, setSelectedOfferId] = useState<string | null>(null);
   const [selectedOfferForStatus, setSelectedOfferForStatus] = useState<AdminOfferListItem | null>(null);
+  const [initialStatusAction, setInitialStatusAction] =
+    useState<OfferLifecycleActionType | null>(null);
   const [isDetailsOpen, setIsDetailsOpen] = useState(false);
   const [isStatusModalOpen, setIsStatusModalOpen] = useState(false);
 
@@ -64,8 +74,12 @@ export function OfferTable({
     setIsDetailsOpen(true);
   };
 
-  const handleOpenStatusModal = (offer: AdminOfferListItem) => {
+  const handleOpenStatusModal = (
+    offer: AdminOfferListItem,
+    action: OfferLifecycleActionType | null = null
+  ) => {
     setSelectedOfferForStatus(offer);
+    setInitialStatusAction(action);
     setIsStatusModalOpen(true);
   };
 
@@ -228,11 +242,65 @@ export function OfferTable({
                         <Eye className="h-3.5 w-3.5 mr-2" />
                         Inspect Details
                       </DropdownMenuItem>
-                      <DropdownMenuSeparator />
-                      <DropdownMenuItem onClick={() => handleOpenStatusModal(offer)}>
-                        <Clock className="h-3.5 w-3.5 mr-2" />
-                        Review / Change Status
-                      </DropdownMenuItem>
+                      {(() => {
+                        const allowed = getOfferAllowedActions(offer.status, user?.role);
+                        const hasActions =
+                          allowed.canApprove ||
+                          allowed.canReject ||
+                          allowed.canPublish ||
+                          allowed.canPause ||
+                          allowed.canExpire;
+
+                        return (
+                          <>
+                            {hasActions && <DropdownMenuSeparator />}
+                            {allowed.canApprove && (
+                              <DropdownMenuItem
+                                onClick={() => handleOpenStatusModal(offer, "approve")}
+                                className="text-blue-600 focus:text-blue-600"
+                              >
+                                <CheckCircle2 className="h-3.5 w-3.5 mr-2" />
+                                Approve Offer
+                              </DropdownMenuItem>
+                            )}
+                            {allowed.canReject && (
+                              <DropdownMenuItem
+                                onClick={() => handleOpenStatusModal(offer, "reject")}
+                                className="text-destructive focus:text-destructive"
+                              >
+                                <XCircle className="h-3.5 w-3.5 mr-2" />
+                                Reject Offer
+                              </DropdownMenuItem>
+                            )}
+                            {allowed.canPublish && (
+                              <DropdownMenuItem
+                                onClick={() => handleOpenStatusModal(offer, "publish")}
+                                className="text-emerald-600 focus:text-emerald-600"
+                              >
+                                <Globe className="h-3.5 w-3.5 mr-2" />
+                                Publish Offer
+                              </DropdownMenuItem>
+                            )}
+                            {allowed.canPause && (
+                              <DropdownMenuItem
+                                onClick={() => handleOpenStatusModal(offer, "pause")}
+                                className="text-amber-600 focus:text-amber-600"
+                              >
+                                <PauseCircle className="h-3.5 w-3.5 mr-2" />
+                                Pause Offer
+                              </DropdownMenuItem>
+                            )}
+                            {allowed.canExpire && (
+                              <DropdownMenuItem
+                                onClick={() => handleOpenStatusModal(offer, "expire")}
+                              >
+                                <Clock className="h-3.5 w-3.5 mr-2" />
+                                Expire Offer
+                              </DropdownMenuItem>
+                            )}
+                          </>
+                        );
+                      })()}
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </TableCell>
@@ -284,6 +352,7 @@ export function OfferTable({
         offer={selectedOfferForStatus}
         open={isStatusModalOpen}
         onOpenChange={setIsStatusModalOpen}
+        initialAction={initialStatusAction}
       />
     </>
   );

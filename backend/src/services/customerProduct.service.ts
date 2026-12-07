@@ -1,6 +1,11 @@
 import prisma from '../infra/database/prisma.js';
 import { Prisma } from '@prisma/client';
 import { AppError } from '../utils/appError.js';
+import {
+  buildCustomerVisibleProductWhere,
+  buildEligibleOfferWhere,
+  isOfferEligibleForCustomer,
+} from '../utils/offerEligibility.js';
 
 export interface ListCustomerProductsParams {
   page: number;
@@ -32,39 +37,35 @@ export class CustomerProductService {
 
     const skip = (page - 1) * limit;
 
-    // Strict filter: Customers only see PUBLISHED products that have active PUBLISHED offers
+    // Strict filter: Customers only see PUBLISHED products that have active eligible PUBLISHED offers
     const now = new Date();
-    const offerFilter: Prisma.OfferWhereInput = {
-      status: 'PUBLISHED',
-      availability: 'IN_STOCK',
-      OR: [{ endDate: null }, { endDate: { gte: now } }],
-    };
+    const baseEligibleOfferWhere = buildEligibleOfferWhere(now);
+    const extraOfferConditions: Prisma.OfferWhereInput[] = [];
 
     if (merchant) {
-      offerFilter.merchant = {
-        OR: [{ slug: merchant }, { id: merchant }],
-      };
+      extraOfferConditions.push({
+        merchant: {
+          OR: [{ slug: merchant }, { id: merchant }],
+        },
+      });
     }
 
     if (typeof minPrice === 'number') {
-      offerFilter.sellingPrice = {
-        ...(offerFilter.sellingPrice as any),
-        gte: minPrice,
-      };
+      extraOfferConditions.push({ sellingPrice: { gte: minPrice } });
     }
 
     if (typeof maxPrice === 'number') {
-      offerFilter.sellingPrice = {
-        ...(offerFilter.sellingPrice as any),
-        lte: maxPrice,
-      };
+      extraOfferConditions.push({ sellingPrice: { lte: maxPrice } });
     }
 
     if (typeof minDiscount === 'number') {
-      offerFilter.discountPercentage = {
-        gte: minDiscount,
-      };
+      extraOfferConditions.push({ discountPercentage: { gte: minDiscount } });
     }
+
+    const offerFilter: Prisma.OfferWhereInput =
+      extraOfferConditions.length > 0
+        ? { AND: [baseEligibleOfferWhere, ...extraOfferConditions] }
+        : baseEligibleOfferWhere;
 
     const where: Prisma.ProductWhereInput = {
       status: 'PUBLISHED',
@@ -116,11 +117,15 @@ export class CustomerProductService {
             where: offerFilter,
             select: {
               id: true,
+              status: true,
+              availability: true,
+              endDate: true,
+              originalUrl: true,
               sellingPrice: true,
               originalPrice: true,
               discountPercentage: true,
               merchant: {
-                select: { id: true, name: true, slug: true, logoUrl: true },
+                select: { id: true, name: true, slug: true, logoUrl: true, isActive: true },
               },
             },
             orderBy: { sellingPrice: 'asc' },
@@ -130,25 +135,33 @@ export class CustomerProductService {
       prisma.product.count({ where }),
     ]);
 
-    // Format products with best deal highlight (lowest price)
-    const items = rawProducts.map((p) => {
-      const bestOffer = p.offers[0] || null;
-      return {
-        id: p.id,
-        name: p.name,
-        slug: p.slug,
-        brand: p.brand,
-        mainImage: p.mainImage,
-        category: p.category,
-        bestPrice: bestOffer ? Number(bestOffer.sellingPrice) : null,
-        originalPrice: bestOffer ? Number(bestOffer.originalPrice) : null,
-        discountPercentage: bestOffer ? Number(bestOffer.discountPercentage) : 0,
-        merchantName: bestOffer?.merchant.name || null,
-        merchantLogo: bestOffer?.merchant.logoUrl || null,
-        totalOffers: p.offers.length,
-        createdAt: p.createdAt,
-      };
-    });
+    // Format products with best eligible deal highlight (lowest price)
+    const items = rawProducts
+      .map((p) => {
+        const eligibleOffers = (p.offers || []).filter((o) =>
+          isOfferEligibleForCustomer(o, now)
+        );
+        if (eligibleOffers.length === 0) {
+          return null;
+        }
+        const bestOffer = eligibleOffers[0];
+        return {
+          id: p.id,
+          name: p.name,
+          slug: p.slug,
+          brand: p.brand,
+          mainImage: p.mainImage,
+          category: p.category,
+          bestPrice: Number(bestOffer.sellingPrice),
+          originalPrice: Number(bestOffer.originalPrice),
+          discountPercentage: Number(bestOffer.discountPercentage),
+          merchantName: bestOffer.merchant.name || null,
+          merchantLogo: bestOffer.merchant.logoUrl || null,
+          totalOffers: eligibleOffers.length,
+          createdAt: p.createdAt,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
 
     // Handle price or discount sorting in memory if requested
     if (sort === 'price_asc') {
@@ -172,23 +185,29 @@ export class CustomerProductService {
 
   async getProductDetails(idOrSlug: string) {
     const now = new Date();
+    const eligibleOfferWhere = buildEligibleOfferWhere(now);
+
     const product = await prisma.product.findFirst({
       where: {
+        ...buildCustomerVisibleProductWhere(now),
         OR: [{ id: idOrSlug }, { slug: idOrSlug }],
-        status: 'PUBLISHED',
       },
       include: {
         category: {
           select: { id: true, name: true, slug: true },
         },
         offers: {
-          where: {
-            status: 'PUBLISHED',
-            OR: [{ endDate: null }, { endDate: { gte: now } }],
-          },
+          where: eligibleOfferWhere,
           include: {
             merchant: {
-              select: { id: true, name: true, slug: true, logoUrl: true, websiteUrl: true },
+              select: {
+                id: true,
+                name: true,
+                slug: true,
+                logoUrl: true,
+                websiteUrl: true,
+                isActive: true,
+              },
             },
           },
           orderBy: { sellingPrice: 'asc' },
@@ -200,7 +219,15 @@ export class CustomerProductService {
       throw AppError.notFound('Product not found or currently unavailable');
     }
 
-    const bestOffer = product.offers[0] || null;
+    const eligibleOffers = (product.offers || []).filter((o) =>
+      isOfferEligibleForCustomer(o, now)
+    );
+
+    if (eligibleOffers.length === 0) {
+      throw AppError.notFound('Product not found or currently unavailable');
+    }
+
+    const bestOffer = eligibleOffers[0];
 
     return {
       id: product.id,
@@ -212,11 +239,17 @@ export class CustomerProductService {
       additionalImages: product.additionalImages,
       specifications: product.specifications,
       category: product.category,
-      bestPrice: bestOffer ? Number(bestOffer.sellingPrice) : null,
-      maxDiscount: bestOffer ? Number(bestOffer.discountPercentage) : 0,
-      offers: product.offers.map((o) => ({
+      bestPrice: Number(bestOffer.sellingPrice),
+      maxDiscount: Number(bestOffer.discountPercentage),
+      offers: eligibleOffers.map((o) => ({
         id: o.id,
-        merchant: o.merchant,
+        merchant: {
+          id: o.merchant.id,
+          name: o.merchant.name,
+          slug: o.merchant.slug,
+          logoUrl: o.merchant.logoUrl,
+          websiteUrl: o.merchant.websiteUrl,
+        },
         title: o.title,
         originalPrice: Number(o.originalPrice),
         sellingPrice: Number(o.sellingPrice),
@@ -240,6 +273,7 @@ export class CustomerProductService {
       return this.categoriesCache.data;
     }
 
+    const currentDate = new Date(now);
     const categories = await prisma.category.findMany({
       where: { isActive: true },
       select: {
@@ -250,7 +284,7 @@ export class CustomerProductService {
         _count: {
           select: {
             products: {
-              where: { status: 'PUBLISHED' },
+              where: buildCustomerVisibleProductWhere(currentDate),
             },
           },
         },
@@ -270,4 +304,3 @@ export class CustomerProductService {
 }
 
 export const customerProductService = new CustomerProductService();
-

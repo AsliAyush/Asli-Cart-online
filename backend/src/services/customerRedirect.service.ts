@@ -30,6 +30,14 @@ export class CustomerRedirectService {
       throw AppError.badRequest('Offer has expired');
     }
 
+    if (offer.availability && offer.availability !== 'IN_STOCK') {
+      throw AppError.badRequest('Offer is currently unavailable');
+    }
+
+    if (offer.merchant?.isActive === false) {
+      throw AppError.badRequest('Merchant is currently unavailable');
+    }
+
     const affiliateLink = offer.affiliateLinks && offer.affiliateLinks.length > 0
       ? offer.affiliateLinks[0]
       : null;

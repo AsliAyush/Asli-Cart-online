@@ -239,7 +239,7 @@ describe("Phase 4 Super Admin Test Suite (Mocked & Isolated API Integration)", (
   });
 
   // Test 8: Product list loading
-  it("8. Product list loading - queries GET /api/v1/product-manager/products with pagination and filters", async () => {
+  it("8. Product list loading - queries GET /api/v1/admin/products with pagination and filters", async () => {
     const mockProductsPayload = {
       items: [
         {
@@ -269,7 +269,7 @@ describe("Phase 4 Super Admin Test Suite (Mocked & Isolated API Integration)", (
     } as any);
 
     const result = await adminProductService.listProducts({ page: 1, limit: 10, status: "APPROVED" });
-    expect(getSpy).toHaveBeenCalledWith("/product-manager/products?page=1&limit=10&status=APPROVED");
+    expect(getSpy).toHaveBeenCalledWith("/admin/products?page=1&limit=10&status=APPROVED");
     expect(result.items[0].name).toBe("Sony WH-1000XM5");
     expect(result.items[0]._count.offers).toBe(3);
   });

@@ -7,6 +7,7 @@ import {
   searchDiscoveryQuerySchema,
   externalIdParamSchema,
   importProductSchema,
+  serpapiDiscoveryPreviewSchema,
 } from './productDiscovery.validator.js';
 import { MODULES, PERMISSIONS } from '../../../constants/modules.js';
 
@@ -19,6 +20,13 @@ router.get(
   requirePermission(MODULES.PRODUCT_DISCOVERY, PERMISSIONS.VIEW),
   validateRequest({ query: searchDiscoveryQuerySchema }),
   productDiscoveryController.searchDiscovered
+);
+
+router.post(
+  '/serpapi/preview',
+  requirePermission(MODULES.PRODUCT_DISCOVERY, PERMISSIONS.VIEW),
+  validateRequest({ body: serpapiDiscoveryPreviewSchema }),
+  productDiscoveryController.previewSerpApiDiscovery
 );
 
 router.get(

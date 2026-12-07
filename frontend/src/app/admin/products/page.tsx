@@ -8,7 +8,8 @@ import {
   ProductTable,
   ProductFilters,
 } from "@/modules/admin/products";
-import { RefreshCw, Package } from "lucide-react";
+import { RefreshCw, AlertCircle } from "lucide-react";
+import { getErrorMessage } from "@/services/api/errors";
 
 export default function AdminProductsPage() {
   const [page, setPage] = useState(1);
@@ -18,7 +19,7 @@ export default function AdminProductsPage() {
 
   const limit = 10;
 
-  const { data, isLoading, refetch, isFetching } = useProductsList({
+  const { data, isLoading, isError, error, refetch, isFetching } = useProductsList({
     page,
     limit,
     search: search || undefined,
@@ -75,6 +76,27 @@ export default function AdminProductsPage() {
         }}
         onReset={handleResetFilters}
       />
+
+      {/* Error Banner */}
+      {isError && (
+        <div
+          role="alert"
+          className="p-4 rounded-lg border border-destructive/30 bg-destructive/10 text-destructive text-xs flex items-center justify-between gap-4"
+        >
+          <div className="flex items-center gap-2">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{getErrorMessage(error)}</span>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => refetch()}
+            className="h-7 text-xs shrink-0"
+          >
+            Retry
+          </Button>
+        </div>
+      )}
 
       {/* Product Table */}
       <ProductTable

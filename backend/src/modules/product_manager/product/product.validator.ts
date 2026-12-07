@@ -14,7 +14,7 @@ export const listProductsQuerySchema = z.object({
     .transform((val) => parseInt(val, 10))
     .pipe(z.number().min(1).max(100)),
   categoryId: z.string().optional(),
-  status: z.enum(['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'REJECTED', 'ARCHIVED']).optional(),
+  status: z.enum(['DRAFT', 'PENDING_APPROVAL', 'APPROVED', 'PUBLISHED', 'REJECTED', 'ARCHIVED']).optional(),
   brand: z.string().optional(),
   search: z.string().optional(),
   isAssignedToSmm: z

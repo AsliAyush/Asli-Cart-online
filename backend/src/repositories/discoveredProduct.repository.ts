@@ -48,8 +48,12 @@ export class DiscoveredProductRepository {
     });
   }
 
-  async findByExternalId(merchantId: string, externalId: string) {
-    return prisma.discoveredProduct.findUnique({
+  async findByExternalId(
+    merchantId: string,
+    externalId: string,
+    db: typeof prisma | Prisma.TransactionClient = prisma
+  ) {
+    return db.discoveredProduct.findUnique({
       where: {
         merchantId_externalId: {
           merchantId,
@@ -59,21 +63,24 @@ export class DiscoveredProductRepository {
     });
   }
 
-  async create(data: {
-    externalId: string;
-    merchantId: string;
-    title: string;
-    brand?: string;
-    category?: string;
-    price: number;
-    originalPrice?: number;
-    discountPercentage?: number;
-    currency?: string;
-    imageUrl?: string;
-    productUrl: string;
-    imported?: boolean;
-  }) {
-    return prisma.discoveredProduct.create({
+  async create(
+    data: {
+      externalId: string;
+      merchantId: string;
+      title: string;
+      brand?: string;
+      category?: string;
+      price: number;
+      originalPrice?: number;
+      discountPercentage?: number;
+      currency?: string;
+      imageUrl?: string;
+      productUrl: string;
+      imported?: boolean;
+    },
+    db: typeof prisma | Prisma.TransactionClient = prisma
+  ) {
+    return db.discoveredProduct.create({
       data: {
         externalId: data.externalId,
         merchantId: data.merchantId,
@@ -91,8 +98,12 @@ export class DiscoveredProductRepository {
     });
   }
 
-  async markImported(id: string, importedProductId: string) {
-    return prisma.discoveredProduct.update({
+  async markImported(
+    id: string,
+    importedProductId: string,
+    db: typeof prisma | Prisma.TransactionClient = prisma
+  ) {
+    return db.discoveredProduct.update({
       where: { id },
       data: {
         imported: true,

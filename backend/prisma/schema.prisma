@@ -219,6 +219,8 @@ model Offer {
   currency           String          @default("INR")
   couponCode         String?
   originalUrl        String
+  canonicalKey       String?         @map("canonical_key")
+  canonicalUrl       String?         @map("canonical_url")
   affiliateUrl       String?
   affiliateProvider  String?         @default("CUELINKS") @map("affiliate_provider")
   conversionStatus   String          @default("NOT_CONVERTED") @map("conversion_status") // NOT_CONVERTED, PENDING, CONVERTED, NOT_AFFILIATED, FAILED
@@ -246,6 +248,7 @@ model Offer {
 
   @@index([productId])
   @@index([merchantId])
+  @@index([merchantId, canonicalKey])
   @@index([status])
   @@index([createdById])
   @@index([createdAt])

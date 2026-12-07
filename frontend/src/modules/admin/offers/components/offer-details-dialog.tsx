@@ -1,28 +1,36 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useOfferDetails } from "../hooks/use-admin-offers";
+import { getOfferAllowedActions } from "../offer-workflow";
+import {
+  OfferStatusModal,
+  type OfferLifecycleActionType,
+} from "./offer-status-modal";
+import { useAuthStore } from "@/stores/auth-store";
+import { getErrorMessage } from "@/services/api/errors";
 import {
   Tag,
-  Store,
-  DollarSign,
   TrendingDown,
   Link as LinkIcon,
   CheckCircle2,
   AlertCircle,
-  ExternalLink,
   Calendar,
   User,
-  ShieldCheck,
+  Globe,
+  PauseCircle,
+  XCircle,
 } from "lucide-react";
 
 interface OfferDetailsDialogProps {
@@ -36,9 +44,18 @@ export function OfferDetailsDialog({
   open,
   onOpenChange,
 }: OfferDetailsDialogProps) {
-  const { data: offer, isLoading } = useOfferDetails(offerId);
+  const user = useAuthStore((state) => state.user);
+  const { data: offer, isLoading, isError, error } = useOfferDetails(offerId);
+  const [modalAction, setModalAction] = useState<OfferLifecycleActionType | null>(null);
+  const [isStatusModalOpen, setIsStatusModalOpen] = useState(false);
 
   if (!offerId) return null;
+
+  const allowed = getOfferAllowedActions(offer?.status, user?.role);
+  const triggerAction = (action: OfferLifecycleActionType) => {
+    setModalAction(action);
+    setIsStatusModalOpen(true);
+  };
 
   const getStatusBadge = (status?: string) => {
     switch (status) {
@@ -61,29 +78,47 @@ export function OfferDetailsDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
-        <DialogHeader>
-          <div className="flex items-center justify-between gap-4">
-            <div>
-              <DialogTitle className="text-lg">Merchant Offer Review</DialogTitle>
-              <DialogDescription className="text-xs font-mono">
-                Offer ID: {offerId}
-              </DialogDescription>
+    <>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="max-w-2xl max-h-[85vh] overflow-y-auto">
+          <DialogHeader>
+            <div className="flex items-center justify-between gap-4 pr-6">
+              <div>
+                <DialogTitle className="text-lg">Merchant Offer Review</DialogTitle>
+                <DialogDescription className="text-xs font-mono">
+                  Offer ID: {offerId}
+                </DialogDescription>
+              </div>
+              {offer && getStatusBadge(offer.status)}
             </div>
-            {offer && getStatusBadge(offer.status)}
-          </div>
-        </DialogHeader>
+          </DialogHeader>
 
-        {isLoading || !offer ? (
-          <div className="space-y-4 py-4">
-            <Skeleton className="h-20 w-full rounded-lg" />
-            <Skeleton className="h-10 w-full" />
-            <Skeleton className="h-24 w-full" />
-          </div>
-        ) : (
-          <div className="space-y-5 py-2">
-            {/* Offer Header Summary */}
+          {isLoading ? (
+            <div className="space-y-4 py-4">
+              <Skeleton className="h-20 w-full rounded-lg" />
+              <Skeleton className="h-10 w-full" />
+              <Skeleton className="h-24 w-full" />
+            </div>
+          ) : isError || !offer ? (
+            <div className="p-4 rounded-lg border border-destructive/30 bg-destructive/10 text-destructive text-xs flex items-start gap-2 my-2">
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{getErrorMessage(error || new Error("Offer details unavailable"))}</span>
+            </div>
+          ) : (
+            <div className="space-y-5 py-2">
+              {offer.status === "REJECTED" && offer.rejectionReason && (
+                <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-3.5 text-xs space-y-1">
+                  <div className="flex items-center gap-2 font-semibold text-destructive">
+                    <AlertCircle className="h-4 w-4 shrink-0" />
+                    <span>Offer Rejection Reason</span>
+                  </div>
+                  <p className="p-2 rounded bg-background/80 border border-destructive/20 font-mono text-[11px] text-foreground break-words">
+                    &quot;{offer.rejectionReason}&quot;
+                  </p>
+                </div>
+              )}
+
+              {/* Offer Header Summary */}
             <div className="p-4 rounded-lg bg-muted/30 border space-y-2">
               <div className="flex items-center gap-2">
                 <Badge variant="outline" className="text-[10px] font-semibold">
@@ -228,8 +263,81 @@ export function OfferDetailsDialog({
             )}
           </div>
         )}
-      </DialogContent>
-    </Dialog>
+
+          {offer &&
+            (allowed.canApprove ||
+              allowed.canReject ||
+              allowed.canPublish ||
+              allowed.canPause ||
+              allowed.canExpire) && (
+              <DialogFooter className="border-t pt-3 gap-2">
+                {allowed.canReject && (
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="sm"
+                    onClick={() => triggerAction("reject")}
+                  >
+                    <XCircle className="h-3.5 w-3.5 mr-1.5" />
+                    Reject
+                  </Button>
+                )}
+                {allowed.canApprove && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => triggerAction("approve")}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" />
+                    Approve
+                  </Button>
+                )}
+                {allowed.canPublish && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    className="bg-emerald-600 hover:bg-emerald-700 text-white"
+                    onClick={() => triggerAction("publish")}
+                  >
+                    <Globe className="h-3.5 w-3.5 mr-1.5" />
+                    Publish
+                  </Button>
+                )}
+                {allowed.canPause && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => triggerAction("pause")}
+                  >
+                    <PauseCircle className="h-3.5 w-3.5 mr-1.5" />
+                    Pause
+                  </Button>
+                )}
+                {allowed.canExpire && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => triggerAction("expire")}
+                  >
+                    Expire
+                  </Button>
+                )}
+              </DialogFooter>
+            )}
+        </DialogContent>
+      </Dialog>
+
+      {offer && (
+        <OfferStatusModal
+          offer={offer}
+          open={isStatusModalOpen}
+          onOpenChange={setIsStatusModalOpen}
+          initialAction={modalAction}
+        />
+      )}
+    </>
   );
 }
 

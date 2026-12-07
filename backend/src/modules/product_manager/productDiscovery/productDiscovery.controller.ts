@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { productDiscoveryService } from './productDiscovery.service.js';
+import { serpApiDiscoveryService } from '../../../services/serpapiDiscovery.service.js';
 import { ResponseFormatter } from '../../../utils/apiResponse.js';
 
 export class ProductDiscoveryController {
@@ -38,6 +39,19 @@ export class ProductDiscoveryController {
         product: result.product,
         offer: result.offer,
       });
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  async previewSerpApiDiscovery(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const preview = await serpApiDiscoveryService.previewDiscovery(req.body);
+      ResponseFormatter.success(
+        res,
+        'SerpAPI discovery preview generated successfully (read-only dry run)',
+        preview
+      );
     } catch (err) {
       next(err);
     }

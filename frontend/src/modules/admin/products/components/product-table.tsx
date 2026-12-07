@@ -22,11 +22,21 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { AdminProductListItem } from "../types";
 import { ProductDetailsDialog } from "./product-details-dialog";
-import { useArchiveProduct } from "../hooks/use-admin-products";
+import {
+  ProductActionDialog,
+  type ProductApprovalActionType,
+} from "./product-action-dialog";
+import {
+  getProductAllowedActions,
+  getProductStatusBadgeConfig,
+} from "../product-workflow";
+import { useAuthStore } from "@/stores/auth-store";
 import {
   MoreHorizontal,
   Eye,
-  Archive,
+  CheckCircle2,
+  XCircle,
+  Globe,
   ChevronLeft,
   ChevronRight,
   Package,
@@ -51,35 +61,35 @@ export function ProductTable({
   limit,
   onPageChange,
 }: ProductTableProps) {
+  const user = useAuthStore((state) => state.user);
   const [selectedProductId, setSelectedProductId] = useState<string | null>(null);
   const [isDetailsOpen, setIsDetailsOpen] = useState(false);
-  const archiveMutation = useArchiveProduct();
+
+  const [actionTarget, setActionTarget] = useState<AdminProductListItem | null>(null);
+  const [actionType, setActionType] = useState<ProductApprovalActionType | null>(null);
+  const [isActionOpen, setIsActionOpen] = useState(false);
 
   const handleOpenDetails = (id: string) => {
     setSelectedProductId(id);
     setIsDetailsOpen(true);
   };
 
-  const handleArchive = async (id: string) => {
-    if (confirm("Are you sure you want to archive this product?")) {
-      await archiveMutation.mutateAsync(id);
-    }
+  const handleOpenAction = (
+    product: AdminProductListItem,
+    nextAction: ProductApprovalActionType
+  ) => {
+    setActionTarget(product);
+    setActionType(nextAction);
+    setIsActionOpen(true);
   };
 
-  const getStatusBadge = (status: string) => {
-    switch (status) {
-      case "APPROVED":
-        return <Badge className="bg-emerald-500/10 text-emerald-600 border-emerald-500/20 text-[10px]">Approved</Badge>;
-      case "PENDING_APPROVAL":
-        return <Badge className="bg-amber-500/10 text-amber-600 border-amber-500/20 text-[10px]">Pending Review</Badge>;
-      case "DRAFT":
-        return <Badge variant="secondary" className="text-[10px]">Draft</Badge>;
-      case "REJECTED":
-        return <Badge variant="destructive" className="text-[10px]">Rejected</Badge>;
-      case "ARCHIVED":
-      default:
-        return <Badge variant="outline" className="text-[10px]">Archived</Badge>;
-    }
+  const renderStatusBadge = (status: string) => {
+    const cfg = getProductStatusBadgeConfig(status);
+    return (
+      <Badge variant={cfg.variant} className={`text-[10px] ${cfg.className}`}>
+        {cfg.label}
+      </Badge>
+    );
   };
 
   if (isLoading) {
@@ -157,6 +167,7 @@ export function ProductTable({
                 day: "numeric",
                 year: "numeric",
               });
+              const allowed = getProductAllowedActions(product.status, user?.role);
 
               return (
                 <TableRow key={product.id} className="hover:bg-muted/20">
@@ -206,7 +217,7 @@ export function ProductTable({
 
                   {/* Status */}
                   <TableCell>
-                    {getStatusBadge(product.status)}
+                    {renderStatusBadge(product.status)}
                   </TableCell>
 
                   {/* Updated Date */}
@@ -223,22 +234,48 @@ export function ProductTable({
                           <span className="sr-only">Open menu</span>
                         </Button>
                       </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end" className="w-44 text-xs">
+                      <DropdownMenuContent align="end" className="w-52 text-xs">
                         <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-                          Product Actions
+                          Product Governance
                         </DropdownMenuLabel>
                         <DropdownMenuItem onClick={() => handleOpenDetails(product.id)}>
                           <Eye className="h-3.5 w-3.5 mr-2" />
-                          View Full Details
+                          {allowed.canViewRejectionReason ? "View Rejection Details" : "View Full Details"}
                         </DropdownMenuItem>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuItem
-                          onClick={() => handleArchive(product.id)}
-                          className="text-destructive focus:text-destructive"
-                        >
-                          <Archive className="h-3.5 w-3.5 mr-2" />
-                          Archive Product
-                        </DropdownMenuItem>
+
+                        {(allowed.canApprove || allowed.canReject || allowed.canPublish) && (
+                          <DropdownMenuSeparator />
+                        )}
+
+                        {allowed.canApprove && (
+                          <DropdownMenuItem
+                            onClick={() => handleOpenAction(product, "approve")}
+                            className="text-blue-600 focus:text-blue-600"
+                          >
+                            <CheckCircle2 className="h-3.5 w-3.5 mr-2" />
+                            Approve Product
+                          </DropdownMenuItem>
+                        )}
+
+                        {allowed.canReject && (
+                          <DropdownMenuItem
+                            onClick={() => handleOpenAction(product, "reject")}
+                            className="text-destructive focus:text-destructive"
+                          >
+                            <XCircle className="h-3.5 w-3.5 mr-2" />
+                            Reject Product
+                          </DropdownMenuItem>
+                        )}
+
+                        {allowed.canPublish && (
+                          <DropdownMenuItem
+                            onClick={() => handleOpenAction(product, "publish")}
+                            className="text-emerald-600 focus:text-emerald-600"
+                          >
+                            <Globe className="h-3.5 w-3.5 mr-2" />
+                            Publish Product
+                          </DropdownMenuItem>
+                        )}
                       </DropdownMenuContent>
                     </DropdownMenu>
                   </TableCell>
@@ -286,7 +323,13 @@ export function ProductTable({
         open={isDetailsOpen}
         onOpenChange={setIsDetailsOpen}
       />
+
+      <ProductActionDialog
+        product={actionTarget}
+        action={actionType}
+        open={isActionOpen}
+        onOpenChange={setIsActionOpen}
+      />
     </>
   );
 }
-

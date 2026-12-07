@@ -1,8 +1,12 @@
-import { productRepository, ProductRepository } from '../repositories/product.repository.js';
+import { productRepository, ProductRepository, ProductDbClient } from '../repositories/product.repository.js';
 import { categoryRepository, CategoryRepository } from '../repositories/category.repository.js';
 import { auditLogRepository, AuditLogRepository } from '../repositories/auditLog.repository.js';
+import prisma from '../infra/database/prisma.js';
+import { httpsImageUrlSchema } from '../modules/product_manager/product/product.validator.js';
+import { isOfferEligibleForCustomer } from '../utils/offerEligibility.js';
 import { AppError } from '../utils/appError.js';
 import { MODULES } from '../constants/modules.js';
+import { ROLES } from '../constants/roles.js';
 
 export interface CreateProductInput {
   name: string;
@@ -62,8 +66,8 @@ export class ProductService {
     return product;
   }
 
-  async createProduct(input: CreateProductInput, actorId: string) {
-    const category = await this.categoryRepo.findById(input.categoryId);
+  async createProduct(input: CreateProductInput, actorId: string, db: ProductDbClient = prisma) {
+    const category = await this.categoryRepo.findById(input.categoryId, db);
     if (!category) {
       throw AppError.badRequest('Specified category does not exist');
     }
@@ -72,31 +76,37 @@ export class ProductService {
     let finalSlug = baseSlug;
 
     // Check slug collision
-    const existing = await this.productRepo.findBySlug(finalSlug);
+    const existing = await this.productRepo.findBySlug(finalSlug, db);
     if (existing) {
       finalSlug = `${baseSlug}-${Date.now().toString(36)}`;
     }
 
-    const product = await this.productRepo.create({
-      name: input.name,
-      slug: finalSlug,
-      description: input.description,
-      brand: input.brand,
-      categoryId: input.categoryId,
-      mainImage: input.mainImage,
-      additionalImages: input.additionalImages || [],
-      specifications: input.specifications,
-      status: 'DRAFT',
-      createdById: actorId,
-    });
+    const product = await this.productRepo.create(
+      {
+        name: input.name,
+        slug: finalSlug,
+        description: input.description,
+        brand: input.brand,
+        categoryId: input.categoryId,
+        mainImage: input.mainImage,
+        additionalImages: input.additionalImages || [],
+        specifications: input.specifications,
+        status: 'DRAFT',
+        createdById: actorId,
+      },
+      db
+    );
 
-    await this.auditRepo.create({
-      actorUserId: actorId,
-      action: 'product.create',
-      moduleName: MODULES.PRODUCT,
-      entityId: product.id,
-      metadata: { name: product.name, slug: product.slug },
-    });
+    await this.auditRepo.create(
+      {
+        actorUserId: actorId,
+        action: 'product.create',
+        moduleName: MODULES.PRODUCT,
+        entityId: product.id,
+        metadata: { name: product.name, slug: product.slug },
+      },
+      db
+    );
 
     return product;
   }
@@ -147,8 +157,8 @@ export class ProductService {
       throw AppError.badRequest('Product is already pending review');
     }
 
-    if (product.status === 'ARCHIVED') {
-      throw AppError.badRequest('Archived products cannot be submitted for review');
+    if (['APPROVED', 'PUBLISHED', 'ARCHIVED'].includes(product.status)) {
+      throw AppError.badRequest(`Cannot submit product in ${product.status} status for review`);
     }
 
     const updated = await this.productRepo.update(id, {
@@ -162,6 +172,130 @@ export class ProductService {
       moduleName: MODULES.PRODUCT,
       entityId: id,
       metadata: { previousStatus: product.status, newStatus: 'PENDING_APPROVAL' },
+    });
+
+    return updated;
+  }
+
+  async approveProduct(id: string, actorId: string, actorRole?: string) {
+    if (actorRole && actorRole !== ROLES.SUPER_ADMIN) {
+      throw AppError.forbidden('Only Super Admin can approve products');
+    }
+
+    const product = await this.productRepo.findById(id);
+    if (!product) {
+      throw AppError.notFound('Product not found');
+    }
+
+    if (product.status !== 'PENDING_APPROVAL') {
+      throw AppError.badRequest(
+        `Cannot approve product in ${product.status} status. Only products in PENDING_APPROVAL can be approved.`
+      );
+    }
+
+    const updated = await this.productRepo.update(id, {
+      status: 'APPROVED',
+      updatedBy: { connect: { id: actorId } },
+    });
+
+    await this.auditRepo.create({
+      actorUserId: actorId,
+      action: 'product.approve',
+      moduleName: MODULES.PRODUCT,
+      entityId: id,
+      metadata: { previousStatus: product.status, newStatus: 'APPROVED' },
+    });
+
+    return updated;
+  }
+
+  async rejectProduct(id: string, reason: string | undefined, actorId: string, actorRole?: string) {
+    if (actorRole && actorRole !== ROLES.SUPER_ADMIN) {
+      throw AppError.forbidden('Only Super Admin can reject products');
+    }
+
+    const effectiveReason = (reason || '').trim();
+    if (!effectiveReason) {
+      throw AppError.badRequest('Rejection reason is required');
+    }
+
+    const product = await this.productRepo.findById(id);
+    if (!product) {
+      throw AppError.notFound('Product not found');
+    }
+
+    if (product.status !== 'PENDING_APPROVAL') {
+      throw AppError.badRequest(
+        `Cannot reject product in ${product.status} status. Only products in PENDING_APPROVAL can be rejected.`
+      );
+    }
+
+    const updated = await this.productRepo.update(id, {
+      status: 'REJECTED',
+      updatedBy: { connect: { id: actorId } },
+    });
+
+    await this.auditRepo.create({
+      actorUserId: actorId,
+      action: 'product.reject',
+      moduleName: MODULES.PRODUCT,
+      entityId: id,
+      metadata: {
+        previousStatus: product.status,
+        newStatus: 'REJECTED',
+        rejectionReason: effectiveReason,
+      },
+    });
+
+    return updated;
+  }
+
+  async publishProduct(id: string, actorId: string, actorRole?: string) {
+    if (actorRole && actorRole !== ROLES.SUPER_ADMIN) {
+      throw AppError.forbidden('Only Super Admin can publish products');
+    }
+
+    const product = await this.productRepo.findById(id);
+    if (!product) {
+      throw AppError.notFound('Product not found');
+    }
+
+    if (product.status !== 'APPROVED') {
+      throw AppError.badRequest(
+        `Cannot publish product in ${product.status} status. Product must be APPROVED by Admin before publishing.`
+      );
+    }
+
+    if (!product.name || !product.name.trim()) {
+      throw AppError.badRequest('Cannot publish product without a valid name');
+    }
+
+    const imageCheck = httpsImageUrlSchema.safeParse(product.mainImage);
+    if (!imageCheck.success) {
+      throw AppError.badRequest('Cannot publish product without a valid HTTPS main image URL');
+    }
+
+    const now = new Date();
+    const hasEligibleOffer = (product.offers || []).some((offer) =>
+      isOfferEligibleForCustomer(offer, now)
+    );
+    if (!hasEligibleOffer) {
+      throw AppError.badRequest(
+        'Cannot publish product without at least one active, in-stock published merchant offer'
+      );
+    }
+
+    const updated = await this.productRepo.update(id, {
+      status: 'PUBLISHED',
+      updatedBy: { connect: { id: actorId } },
+    });
+
+    await this.auditRepo.create({
+      actorUserId: actorId,
+      action: 'product.publish',
+      moduleName: MODULES.PRODUCT,
+      entityId: id,
+      metadata: { previousStatus: product.status, newStatus: 'PUBLISHED' },
     });
 
     return updated;

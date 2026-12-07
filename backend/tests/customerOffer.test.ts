@@ -115,5 +115,93 @@ describe('Customer Merchant Offer Comparison Module', () => {
     expect(res.body.data.originalPrice).toBe(59900);
     expect(res.body.data.savings).toBe(5000);
   });
+
+  describe('Phase 2.4 Offer Eligibility Enforcement', () => {
+    it('excludes paused, rejected, expired, and OUT_OF_STOCK offers from comparison and offer details', async () => {
+      store.offers.push(
+        {
+          id: 'offer-ipad-paused',
+          productId,
+          merchantId: 'merch-amazon',
+          title: 'Paused Offer',
+          originalPrice: 59900,
+          sellingPrice: 45000,
+          discountPercentage: 24.87,
+          currency: 'INR',
+          originalUrl: 'https://www.amazon.in/dp/B0PAUSED1',
+          availability: 'IN_STOCK',
+          status: 'PAUSED',
+          endDate: null,
+          createdById: 'admin-1',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+        {
+          id: 'offer-ipad-rejected',
+          productId,
+          merchantId: 'merch-flipkart',
+          title: 'Rejected Offer',
+          originalPrice: 59900,
+          sellingPrice: 44000,
+          discountPercentage: 26.54,
+          currency: 'INR',
+          originalUrl: 'https://www.flipkart.com/ipad/p/rejected',
+          availability: 'IN_STOCK',
+          status: 'REJECTED',
+          endDate: null,
+          createdById: 'admin-1',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+        {
+          id: 'offer-ipad-expired',
+          productId,
+          merchantId: 'merch-amazon',
+          title: 'Expired Offer',
+          originalPrice: 59900,
+          sellingPrice: 43000,
+          discountPercentage: 28.21,
+          currency: 'INR',
+          originalUrl: 'https://www.amazon.in/dp/B0EXPIRED1',
+          availability: 'IN_STOCK',
+          status: 'PUBLISHED',
+          endDate: new Date(Date.now() - 60000),
+          createdById: 'admin-1',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+        {
+          id: 'offer-ipad-oos',
+          productId,
+          merchantId: 'merch-flipkart',
+          title: 'Out Of Stock Offer',
+          originalPrice: 59900,
+          sellingPrice: 42000,
+          discountPercentage: 29.88,
+          currency: 'INR',
+          originalUrl: 'https://www.flipkart.com/ipad/p/oos',
+          availability: 'OUT_OF_STOCK',
+          status: 'PUBLISHED',
+          endDate: null,
+          createdById: 'admin-1',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        }
+      );
+
+      const compareRes = await request(app).get(
+        `/api/v1/customer/offers/compare/${productId}?sort=price_asc`
+      );
+      expect(compareRes.status).toBe(200);
+      expect(compareRes.body.data.totalOffers).toBe(2);
+      const returnedIds = compareRes.body.data.offers.map((o: any) => o.id);
+      expect(returnedIds).toEqual([offerFlipkartId, offerAmazonId]);
+
+      expect((await request(app).get('/api/v1/customer/offers/offer-ipad-paused')).status).toBe(404);
+      expect((await request(app).get('/api/v1/customer/offers/offer-ipad-rejected')).status).toBe(404);
+      expect((await request(app).get('/api/v1/customer/offers/offer-ipad-expired')).status).toBe(400);
+      expect((await request(app).get('/api/v1/customer/offers/offer-ipad-oos')).status).toBe(400);
+    });
+  });
 });
 

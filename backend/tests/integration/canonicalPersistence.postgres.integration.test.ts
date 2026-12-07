@@ -1,0 +1,352 @@
+import fs from 'fs';
+import path from 'path';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { PrismaClient } from '@prisma/client';
+import { OfferRepository } from '../../src/repositories/offer.repository.js';
+import { extractMerchantCanonicalIdentity } from '../../src/utils/merchantCanonicalIdentity.js';
+import { createPrismaReadOnlyOfferBatchFetcher, runCanonicalBackfillDryRunAudit } from '../../src/utils/canonicalBackfillAudit.js';
+
+function isVerifiedIsolatedLocalPostgresUrl(rawUrl?: string): boolean {
+  if (!rawUrl || !rawUrl.trim()) return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (host.includes('neon.tech')) return false;
+    return ['localhost', '127.0.0.1', '::1', 'postgres-test'].includes(host);
+  } catch {
+    return false;
+  }
+}
+
+const rawTestPgUrl = process.env.TEST_POSTGRES_URL;
+const canRunPostgresIntegration = isVerifiedIsolatedLocalPostgresUrl(rawTestPgUrl);
+
+function buildSchemaScopedUrl(baseUrl: string, schemaName: string): string {
+  const parsed = new URL(baseUrl);
+  parsed.searchParams.set('schema', schemaName);
+  return parsed.toString();
+}
+
+function splitSqlStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let current = '';
+  let inSingleQuote = false;
+  let inLineComment = false;
+
+  for (let i = 0; i < sql.length; i += 1) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+
+    if (inLineComment) {
+      if (ch === '\n') {
+        inLineComment = false;
+        current += '\n';
+      }
+      continue;
+    }
+
+    if (!inSingleQuote && ch === '-' && next === '-') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "'") {
+      current += ch;
+      if (inSingleQuote && next === "'") {
+        current += next;
+        i += 1;
+      } else {
+        inSingleQuote = !inSingleQuote;
+      }
+      continue;
+    }
+
+    if (!inSingleQuote && ch === ';') {
+      const trimmed = current.trim();
+      if (trimmed.length > 0) {
+        statements.push(trimmed);
+      }
+      current = '';
+      continue;
+    }
+
+    current += ch;
+  }
+
+  const trailing = current.trim();
+  if (trailing.length > 0) {
+    statements.push(trailing);
+  }
+  return statements;
+}
+
+describe.skipIf(!canRunPostgresIntegration)(
+  'Phase 2.5.5 Real PostgreSQL Integration Suite (Isolated Local Schema)',
+  () => {
+    const ephemeralSchema = `aslicart_pg_it_${Date.now()}`;
+    let pgClient: PrismaClient;
+    let offerRepo: OfferRepository;
+
+    beforeAll(async () => {
+      const schemaUrl = buildSchemaScopedUrl(rawTestPgUrl!, ephemeralSchema);
+      pgClient = new PrismaClient({
+        datasources: { db: { url: schemaUrl } },
+      });
+
+      await pgClient.$executeRawUnsafe(`CREATE SCHEMA IF NOT EXISTS "${ephemeralSchema}"`);
+
+      // Apply existing baseline commerce + offer migrations + seed sequentially on a single connection
+      const migrationsRoot = path.resolve(process.cwd(), 'prisma/migrations');
+      const baselineMigrations = [
+        '20261107060531_init_rbac',
+        '20261107061628_add_commerce_models',
+        '20261107064824_add_customer_commerce_models',
+        '20261111122619_add_product_and_offer_created_at_indexes',
+        '20261114142500_add_offer_status_selling_price_indexes',
+        '20261121000000_add_cuelinks_campaigns',
+        '20261121010000_add_offer_affiliate_conversion_fields',
+        '20261121020000_add_cuelinks_transactions',
+        '20261121030000_cuelinks_transaction_hardening',
+      ];
+
+      const seedSql = `
+        INSERT INTO "roles" ("id", "name", "isSystem", "updatedAt")
+        VALUES ('role-pm', 'PRODUCT_MANAGER', false, NOW());
+        INSERT INTO "users" ("id", "fullName", "email", "passwordHash", "roleId", "updatedAt")
+        VALUES ('user-pm-1', 'PM Test', 'pm-pg@aslicart.local', 'hash', 'role-pm', NOW());
+        INSERT INTO "categories" ("id", "name", "slug", "updatedAt")
+        VALUES ('cat-elec', 'Electronics', 'electronics', NOW());
+        INSERT INTO "merchants" ("id", "name", "slug", "websiteUrl", "updatedAt")
+        VALUES
+          ('merch-amazon', 'Amazon India', 'amazon', 'https://www.amazon.in', NOW()),
+          ('merch-flipkart', 'Flipkart', 'flipkart', 'https://www.flipkart.com', NOW());
+        INSERT INTO "products" ("id", "name", "slug", "categoryId", "mainImage", "status", "createdById", "updatedAt")
+        VALUES ('prod-it-1', 'Integration Phone', 'integration-phone', 'cat-elec', 'https://example.com/p.jpg', 'PUBLISHED', 'user-pm-1', NOW());
+        INSERT INTO "offers" ("id", "productId", "merchantId", "title", "originalPrice", "sellingPrice", "discountPercentage", "originalUrl", "status", "createdById", "updatedAt")
+        VALUES ('offer-legacy-null', 'prod-it-1', 'merch-amazon', 'Legacy Offer Pre-2.5.4', 10000, 8000, 20, 'https://www.amazon.in/dp/B0PGLEGACY?tag=old', 'PUBLISHED', 'user-pm-1', NOW());
+      `;
+
+      const additiveSql = fs.readFileSync(
+        path.join(migrationsRoot, '20261206193000_add_offer_canonical_identity_fields', 'migration.sql'),
+        'utf8'
+      );
+
+      await pgClient.$transaction(
+        async (tx) => {
+          await tx.$executeRawUnsafe(`SET LOCAL search_path TO "${ephemeralSchema}"`);
+
+          for (const dir of baselineMigrations) {
+            const sql = fs.readFileSync(path.join(migrationsRoot, dir, 'migration.sql'), 'utf8');
+            for (const stmt of splitSqlStatements(sql)) {
+              await tx.$executeRawUnsafe(stmt);
+            }
+          }
+
+          for (const stmt of splitSqlStatements(seedSql)) {
+            await tx.$executeRawUnsafe(stmt);
+          }
+
+          for (const stmt of splitSqlStatements(additiveSql)) {
+            await tx.$executeRawUnsafe(stmt);
+          }
+        },
+        { timeout: 25000 }
+      );
+
+      offerRepo = new OfferRepository();
+    });
+
+    afterAll(async () => {
+      if (pgClient) {
+        await pgClient.$executeRawUnsafe(`DROP SCHEMA IF EXISTS "${ephemeralSchema}" CASCADE`);
+        await pgClient.$disconnect();
+      }
+    });
+
+    it('reads pre-existing legacy rows with canonicalKey IS NULL and audits via read-only keyset fetcher', async () => {
+      const legacy = await pgClient.offer.findUnique({ where: { id: 'offer-legacy-null' } });
+      expect(legacy?.canonicalKey).toBeNull();
+      expect(legacy?.canonicalUrl).toBeNull();
+
+      const report = await runCanonicalBackfillDryRunAudit({
+        fetchBatch: createPrismaReadOnlyOfferBatchFetcher(pgClient, { includeCanonicalColumns: true }),
+      });
+      expect(report.totals.scannedOffers).toBe(1);
+      expect(report.totals.wouldBackfillCount).toBe(1);
+    });
+
+    it('creates an Offer with persisted canonicalKey/canonicalUrl, updates URL recomputing identity, and supports indexed + NULL fallback lookups', async () => {
+      const identity1 = extractMerchantCanonicalIdentity('https://amazon.in/gp/product/B0PGNEW001?tag=test', 'amazon');
+      const created = await offerRepo.create(
+        {
+          productId: 'prod-it-1',
+          merchantId: 'merch-amazon',
+          title: 'PG Integration Offer 1',
+          originalPrice: 50000,
+          sellingPrice: 42000,
+          discountPercentage: 16,
+          originalUrl: 'https://amazon.in/gp/product/B0PGNEW001?tag=test',
+          canonicalKey: identity1.canonicalKey,
+          canonicalUrl: identity1.canonicalUrl,
+          createdById: 'user-pm-1',
+        },
+        pgClient
+      );
+
+      expect(created.canonicalKey).toBe('amazon:asin:B0PGNEW001');
+      expect(created.canonicalUrl).toBe('https://www.amazon.in/dp/B0PGNEW001');
+
+      // Indexed canonical lookup
+      const foundIndexed = await offerRepo.findDuplicateByCanonicalIdentity({
+        merchantId: 'merch-amazon',
+        merchantSlug: 'amazon',
+        canonicalIdentity: identity1,
+        db: pgClient,
+      });
+      expect(foundIndexed?.id).toBe(created.id);
+
+      // NULL legacy fallback lookup
+      const legacyId = extractMerchantCanonicalIdentity('https://amazon.in/dp/B0PGLEGACY', 'amazon');
+      const foundLegacy = await offerRepo.findDuplicateByCanonicalIdentity({
+        merchantId: 'merch-amazon',
+        merchantSlug: 'amazon',
+        canonicalIdentity: legacyId,
+        db: pgClient,
+      });
+      expect(foundLegacy?.id).toBe('offer-legacy-null');
+
+      // URL update recomputes canonical identity
+      const identity2 = extractMerchantCanonicalIdentity('https://www.amazon.in/dp/B0PGUPD002', 'amazon');
+      const updated = await offerRepo.update(
+        created.id,
+        {
+          originalUrl: 'https://www.amazon.in/dp/B0PGUPD002',
+          canonicalKey: identity2.canonicalKey,
+          canonicalUrl: identity2.canonicalUrl,
+        },
+        pgClient
+      );
+      expect(updated.canonicalKey).toBe('amazon:asin:B0PGUPD002');
+      expect(updated.canonicalUrl).toBe('https://www.amazon.in/dp/B0PGUPD002');
+    });
+
+    it('rolls back PostgreSQL interactive transaction cleanly without leaving partial canonical identity', async () => {
+      const idRollback = extractMerchantCanonicalIdentity('https://www.amazon.in/dp/B0PGRBCK01', 'amazon');
+      await expect(
+        pgClient.$transaction(async (tx) => {
+          await offerRepo.create(
+            {
+              productId: 'prod-it-1',
+              merchantId: 'merch-amazon',
+              title: 'PG Rollback Offer',
+              originalPrice: 20000,
+              sellingPrice: 15000,
+              discountPercentage: 25,
+              originalUrl: 'https://www.amazon.in/dp/B0PGRBCK01',
+              canonicalKey: idRollback.canonicalKey,
+              canonicalUrl: idRollback.canonicalUrl,
+              createdById: 'user-pm-1',
+            },
+            tx
+          );
+          throw new Error('Force PG transaction rollback');
+        })
+      ).rejects.toThrow('Force PG transaction rollback');
+
+      const check = await pgClient.offer.findFirst({
+        where: { canonicalKey: 'amazon:asin:B0PGRBCK01' },
+      });
+      expect(check).toBeNull();
+    });
+
+    it('enforces test-only partial unique index P2002 on active duplicates while allowing REJECTED/EXPIRED and distinct Flipkart PIDs', async () => {
+      // Create test-only partial unique index strictly inside the ephemeral test schema
+      await pgClient.$executeRawUnsafe(`
+        CREATE UNIQUE INDEX "offers_it_merchant_canonical_active_uidx"
+        ON "${ephemeralSchema}"."offers"("merchantId", "canonical_key")
+        WHERE "canonical_key" IS NOT NULL AND "status" NOT IN ('REJECTED', 'EXPIRED')
+      `);
+
+      const fkPidA = extractMerchantCanonicalIdentity(
+        'https://www.flipkart.com/phone/p/itmpg0001?pid=PGPID01',
+        'flipkart'
+      );
+      const fkPidB = extractMerchantCanonicalIdentity(
+        'https://www.flipkart.com/phone/p/itmpg0001?pid=PGPID02',
+        'flipkart'
+      );
+
+      // Different Flipkart PIDs succeed
+      const oA = await offerRepo.create(
+        {
+          productId: 'prod-it-1',
+          merchantId: 'merch-flipkart',
+          title: 'FK PID A',
+          originalPrice: 30000,
+          sellingPrice: 25000,
+          discountPercentage: 16.67,
+          originalUrl: 'https://www.flipkart.com/phone/p/itmpg0001?pid=PGPID01',
+          canonicalKey: fkPidA.canonicalKey,
+          canonicalUrl: fkPidA.canonicalUrl,
+          createdById: 'user-pm-1',
+        },
+        pgClient
+      );
+      const oB = await offerRepo.create(
+        {
+          productId: 'prod-it-1',
+          merchantId: 'merch-flipkart',
+          title: 'FK PID B',
+          originalPrice: 32000,
+          sellingPrice: 27000,
+          discountPercentage: 15.63,
+          originalUrl: 'https://www.flipkart.com/phone/p/itmpg0001?pid=PGPID02',
+          canonicalKey: fkPidB.canonicalKey,
+          canonicalUrl: fkPidB.canonicalUrl,
+          createdById: 'user-pm-1',
+        },
+        pgClient
+      );
+      expect(oA.id).not.toBe(oB.id);
+
+      // Duplicate active (merch-flipkart, fkPidA.canonicalKey) violates partial unique index -> P2002
+      await expect(
+        offerRepo.create(
+          {
+            productId: 'prod-it-1',
+            merchantId: 'merch-flipkart',
+            title: 'FK PID A Duplicate',
+            originalPrice: 30000,
+            sellingPrice: 24000,
+            discountPercentage: 20,
+            originalUrl: 'https://www.flipkart.com/alt/p/itmpg0001?pid=PGPID01',
+            canonicalKey: fkPidA.canonicalKey,
+            canonicalUrl: fkPidA.canonicalUrl,
+            createdById: 'user-pm-1',
+          },
+          pgClient
+        )
+      ).rejects.toMatchObject({ code: 'P2002' });
+
+      // Historical REJECTED offer with same key succeeds under partial unique index
+      const rejected = await offerRepo.create(
+        {
+          productId: 'prod-it-1',
+          merchantId: 'merch-flipkart',
+          title: 'FK PID A Rejected',
+          originalPrice: 30000,
+          sellingPrice: 24000,
+          discountPercentage: 20,
+          originalUrl: 'https://www.flipkart.com/rej/p/itmpg0001?pid=PGPID01',
+          canonicalKey: fkPidA.canonicalKey,
+          canonicalUrl: fkPidA.canonicalUrl,
+          status: 'REJECTED',
+          createdById: 'user-pm-1',
+        },
+        pgClient
+      );
+      expect(rejected.status).toBe('REJECTED');
+    });
+  }
+);

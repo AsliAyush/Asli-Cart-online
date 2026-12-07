@@ -1,8 +1,9 @@
 import prisma from '../infra/database/prisma.js';
+import { Prisma } from '@prisma/client';
 
 export class MerchantRepository {
-  async findAll() {
-    return prisma.merchant.findMany({
+  async findAll(db: typeof prisma | Prisma.TransactionClient = prisma) {
+    return db.merchant.findMany({
       where: { isActive: true },
       orderBy: { name: 'asc' },
       include: {
@@ -13,14 +14,14 @@ export class MerchantRepository {
     });
   }
 
-  async findById(id: string) {
-    return prisma.merchant.findUnique({
+  async findById(id: string, db: typeof prisma | Prisma.TransactionClient = prisma) {
+    return db.merchant.findUnique({
       where: { id },
     });
   }
 
-  async findBySlug(slug: string) {
-    return prisma.merchant.findUnique({
+  async findBySlug(slug: string, db: typeof prisma | Prisma.TransactionClient = prisma) {
+    return db.merchant.findUnique({
       where: { slug },
     });
   }

@@ -1,5 +1,6 @@
 import { apiClient } from "@/services/api";
 import type { ApiResponse, BackendPaginatedData } from "@/types/api";
+import { validateRejectionReason } from "../approval-utils";
 import type {
   AdminOfferListItem,
   AdminOfferDetail,
@@ -111,9 +112,14 @@ export const adminOfferService = {
    * Endpoint: PATCH /api/v1/admin/offers/:id/reject
    */
   async rejectOffer(id: string, reason: string): Promise<AdminOfferListItem> {
+    const validation = validateRejectionReason(reason);
+    if (!validation.valid) {
+      throw new Error(validation.error);
+    }
+
     const response = await apiClient.patch<ApiResponse<AdminOfferListItem>>(
       `/admin/offers/${id}/reject`,
-      { reason }
+      { reason: validation.trimmed }
     );
 
     if (!response.data.data) {
@@ -134,6 +140,38 @@ export const adminOfferService = {
 
     if (!response.data.data) {
       throw new Error(response.data.message || "Failed to publish offer");
+    }
+
+    return response.data.data;
+  },
+
+  /**
+   * Super Admin pauses a published offer.
+   * Endpoint: PATCH /api/v1/admin/offers/:id/pause
+   */
+  async pauseOffer(id: string): Promise<AdminOfferListItem> {
+    const response = await apiClient.patch<ApiResponse<AdminOfferListItem>>(
+      `/admin/offers/${id}/pause`
+    );
+
+    if (!response.data.data) {
+      throw new Error(response.data.message || "Failed to pause offer");
+    }
+
+    return response.data.data;
+  },
+
+  /**
+   * Super Admin expires a published or paused offer.
+   * Endpoint: PATCH /api/v1/admin/offers/:id/expire
+   */
+  async expireOffer(id: string): Promise<AdminOfferListItem> {
+    const response = await apiClient.patch<ApiResponse<AdminOfferListItem>>(
+      `/admin/offers/${id}/expire`
+    );
+
+    if (!response.data.data) {
+      throw new Error(response.data.message || "Failed to expire offer");
     }
 
     return response.data.data;

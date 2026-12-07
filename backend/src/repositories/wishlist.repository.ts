@@ -1,4 +1,5 @@
 import prisma from '../infra/database/prisma.js';
+import { buildEligibleOfferWhere } from '../utils/offerEligibility.js';
 
 export class WishlistRepository {
   async findByCustomerId(customerId: string) {
@@ -13,7 +14,7 @@ export class WishlistRepository {
                   select: { id: true, name: true, slug: true },
                 },
                 offers: {
-                  where: { status: 'PUBLISHED' },
+                  where: buildEligibleOfferWhere(),
                   include: {
                     merchant: {
                       select: { id: true, name: true, slug: true, logoUrl: true },

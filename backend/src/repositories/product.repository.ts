@@ -1,16 +1,21 @@
 import prisma from '../infra/database/prisma.js';
 import { Prisma } from '@prisma/client';
 
+export type ProductDbClient = typeof prisma | Prisma.TransactionClient;
+
 export class ProductRepository {
-  async findMany(params: {
-    page: number;
-    limit: number;
-    categoryId?: string;
-    status?: string;
-    brand?: string;
-    search?: string;
-    isAssignedToSmm?: boolean;
-  }) {
+  async findMany(
+    params: {
+      page: number;
+      limit: number;
+      categoryId?: string;
+      status?: string;
+      brand?: string;
+      search?: string;
+      isAssignedToSmm?: boolean;
+    },
+    db: ProductDbClient = prisma
+  ) {
     const { page, limit, categoryId, status, brand, search, isAssignedToSmm } = params;
     const skip = (page - 1) * limit;
 
@@ -30,7 +35,7 @@ export class ProductRepository {
     }
 
     const [items, total] = await Promise.all([
-      prisma.product.findMany({
+      db.product.findMany({
         where,
         skip,
         take: limit,
@@ -47,14 +52,14 @@ export class ProductRepository {
           },
         },
       }),
-      prisma.product.count({ where }),
+      db.product.count({ where }),
     ]);
 
     return { items, total };
   }
 
-  async findById(id: string) {
-    return prisma.product.findUnique({
+  async findById(id: string, db: ProductDbClient = prisma) {
+    return db.product.findUnique({
       where: { id },
       include: {
         category: true,
@@ -74,8 +79,8 @@ export class ProductRepository {
     });
   }
 
-  async findBySlug(slug: string) {
-    return prisma.product.findUnique({
+  async findBySlug(slug: string, db: ProductDbClient = prisma) {
+    return db.product.findUnique({
       where: { slug },
       include: {
         category: true,
@@ -88,20 +93,23 @@ export class ProductRepository {
     });
   }
 
-  async create(data: {
-    name: string;
-    slug: string;
-    description?: string;
-    brand?: string;
-    categoryId: string;
-    mainImage: string;
-    additionalImages?: string[];
-    specifications?: any;
-    status?: string;
-    createdById: string;
-    isAssignedToSmm?: boolean;
-  }) {
-    return prisma.product.create({
+  async create(
+    data: {
+      name: string;
+      slug: string;
+      description?: string;
+      brand?: string;
+      categoryId: string;
+      mainImage: string;
+      additionalImages?: string[];
+      specifications?: any;
+      status?: string;
+      createdById: string;
+      isAssignedToSmm?: boolean;
+    },
+    db: ProductDbClient = prisma
+  ) {
+    return db.product.create({
       data: {
         name: data.name,
         slug: data.slug,

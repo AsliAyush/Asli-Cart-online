@@ -207,7 +207,7 @@ describe('Cuelinks V3 Phase 3 — Affiliate Link Conversion & Management', () =>
   describe('3. Offer Creation Flow with Automatic Conversion', () => {
     it('POST /api/v1/product-manager/offers - should auto-convert eligible link and save CONVERTED status', async () => {
       vi.spyOn(cuelinksClient, 'convertLink').mockResolvedValueOnce({
-        original_url: 'https://amazon.in/dp/B00999',
+        original_url: 'https://amazon.in/dp/B000000999',
         tracking_url: 'https://clnk.in/r/amz999',
         affiliated: true,
         campaign_id: 101,
@@ -222,7 +222,7 @@ describe('Cuelinks V3 Phase 3 — Affiliate Link Conversion & Management', () =>
           title: 'Sony Headphones Limited Deal',
           originalPrice: 29990,
           sellingPrice: 19990,
-          originalUrl: 'https://amazon.in/dp/B00999',
+          originalUrl: 'https://amazon.in/dp/B000000999',
         });
 
       expect(res.status).toBe(201);
@@ -230,7 +230,7 @@ describe('Cuelinks V3 Phase 3 — Affiliate Link Conversion & Management', () =>
       expect(res.body.data.conversionStatus).toBe('CONVERTED');
       expect(res.body.data.isAffiliated).toBe(true);
       expect(res.body.data.affiliateUrl).toBe('https://clnk.in/r/amz999');
-      expect(res.body.data.originalUrl).toBe('https://amazon.in/dp/B00999');
+      expect(res.body.data.originalUrl).toBe('https://amazon.in/dp/B000000999');
     });
 
     it('POST /api/v1/product-manager/offers - should create offer even if conversion fails', async () => {
@@ -247,15 +247,67 @@ describe('Cuelinks V3 Phase 3 — Affiliate Link Conversion & Management', () =>
           title: 'Sony Headphones Fallback Deal',
           originalPrice: 29990,
           sellingPrice: 21990,
-          originalUrl: 'https://amazon.in/dp/B00FAIL',
+          originalUrl: 'https://amazon.in/dp/B00000FAIL',
         });
 
       expect(res.status).toBe(201);
       expect(res.body.success).toBe(true);
       expect(res.body.data.conversionStatus).toBe('FAILED');
       expect(res.body.data.isAffiliated).toBe(false);
-      expect(res.body.data.originalUrl).toBe('https://amazon.in/dp/B00FAIL');
+      expect(res.body.data.affiliateUrl).toBeNull();
+      expect(res.body.data.originalUrl).toBe('https://amazon.in/dp/B00000FAIL');
       expect(res.body.data.conversionError).toBeTruthy();
+    });
+
+    it('POST /api/v1/product-manager/offers - should NOT generate synthetic cid=112233 URL when Cuelinks is NOT configured', async () => {
+      delete process.env.CUELINKS_API_KEY;
+      (cuelinksClient as any).apiKey = undefined;
+
+      const res = await request(app)
+        .post('/api/v1/product-manager/offers')
+        .set('Authorization', `Bearer ${productManagerToken}`)
+        .send({
+          productId: testProductId,
+          merchantId: 'merch-amazon',
+          title: 'Unconfigured Cuelinks Offer',
+          originalPrice: 29990,
+          sellingPrice: 24990,
+          originalUrl: 'https://amazon.in/dp/B0000NOCUE',
+        });
+
+      expect(res.status).toBe(201);
+      expect(res.body.success).toBe(true);
+      expect(res.body.data.conversionStatus).toBe('NOT_CONVERTED');
+      expect(res.body.data.isAffiliated).toBe(false);
+      expect(res.body.data.affiliateUrl).toBeNull();
+      expect(res.body.data.conversionError).toBe('NOT_CONFIGURED');
+      expect(res.body.data.originalUrl).toBe('https://amazon.in/dp/B0000NOCUE');
+    });
+
+    it('POST /api/v1/product-manager/offers - should preserve originalUrl and leave unaffiliated when Cuelinks rejects URL', async () => {
+      vi.spyOn(cuelinksClient, 'convertLink').mockResolvedValueOnce({
+        original_url: 'https://www.amazon.in/dp/B000UNAFF1',
+        tracking_url: 'https://www.amazon.in/dp/B000UNAFF1',
+        affiliated: false,
+      });
+
+      const res = await request(app)
+        .post('/api/v1/product-manager/offers')
+        .set('Authorization', `Bearer ${productManagerToken}`)
+        .send({
+          productId: testProductId,
+          merchantId: 'merch-amazon',
+          title: 'Unaffiliated Store Offer',
+          originalPrice: 5000,
+          sellingPrice: 4500,
+          originalUrl: 'https://www.amazon.in/dp/B000UNAFF1',
+        });
+
+      expect(res.status).toBe(201);
+      expect(res.body.data.conversionStatus).toBe('NOT_AFFILIATED');
+      expect(res.body.data.isAffiliated).toBe(false);
+      expect(res.body.data.affiliateUrl).toBeNull();
+      expect(res.body.data.originalUrl).toBe('https://www.amazon.in/dp/B000UNAFF1');
     });
   });
 
@@ -273,7 +325,7 @@ describe('Cuelinks V3 Phase 3 — Affiliate Link Conversion & Management', () =>
         sellingPrice: 800,
         discountPercentage: 20,
         currency: 'INR',
-        originalUrl: 'https://amazon.in/dp/B00SAME',
+        originalUrl: 'https://amazon.in/dp/B00000SAME',
         affiliateUrl: 'https://clnk.in/r/same',
         conversionStatus: 'CONVERTED',
         isAffiliated: true,
@@ -301,7 +353,7 @@ describe('Cuelinks V3 Phase 3 — Affiliate Link Conversion & Management', () =>
 
     it('PATCH /api/v1/product-manager/offers/:id - SHOULD trigger conversion when originalUrl is changed', async () => {
       vi.spyOn(cuelinksClient, 'convertLink').mockResolvedValueOnce({
-        original_url: 'https://flipkart.com/p/new-deal',
+        original_url: 'https://www.amazon.in/dp/B00NEWDEAL',
         tracking_url: 'https://clnk.in/r/new-deal-track',
         affiliated: true,
       });
@@ -315,7 +367,7 @@ describe('Cuelinks V3 Phase 3 — Affiliate Link Conversion & Management', () =>
         sellingPrice: 800,
         discountPercentage: 20,
         currency: 'INR',
-        originalUrl: 'https://amazon.in/dp/B00OLD',
+        originalUrl: 'https://amazon.in/dp/B000000OLD',
         affiliateUrl: 'https://clnk.in/r/old',
         conversionStatus: 'CONVERTED',
         isAffiliated: true,
@@ -331,7 +383,7 @@ describe('Cuelinks V3 Phase 3 — Affiliate Link Conversion & Management', () =>
         .patch(`/api/v1/product-manager/offers/${existingOffer.id}`)
         .set('Authorization', `Bearer ${productManagerToken}`)
         .send({
-          originalUrl: 'https://flipkart.com/p/new-deal',
+          originalUrl: 'https://www.amazon.in/dp/B00NEWDEAL',
         });
 
       expect(res.status).toBe(200);
@@ -409,7 +461,7 @@ describe('Cuelinks V3 Phase 3 — Affiliate Link Conversion & Management', () =>
           sellingPrice: 800,
           discountPercentage: 20,
           currency: 'INR',
-          originalUrl: 'https://amazon.in/dp/B001',
+          originalUrl: 'https://amazon.in/dp/B000000001',
           affiliateUrl: 'https://clnk.in/r/001',
           conversionStatus: 'CONVERTED',
           isAffiliated: true,
@@ -528,7 +580,7 @@ describe('Cuelinks V3 Phase 3 — Affiliate Link Conversion & Management', () =>
         title: 'Published Affiliated Offer',
         originalPrice: 1000,
         sellingPrice: 800,
-        originalUrl: 'https://amazon.in/dp/B00PUB',
+        originalUrl: 'https://amazon.in/dp/B000000PUB',
         affiliateUrl: 'https://clnk.in/r/pub-aff-track',
         conversionStatus: 'CONVERTED',
         isAffiliated: true,

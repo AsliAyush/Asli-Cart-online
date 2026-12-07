@@ -2,17 +2,20 @@ import prisma from '../infra/database/prisma.js';
 import { Prisma } from '@prisma/client';
 
 export class AffiliateLinkRepository {
-  async create(data: {
-    offerId?: string;
-    originalUrl: string;
-    affiliateUrl: string;
-    provider?: string;
-    subId1?: string;
-    subId2?: string;
-    status?: string;
-    createdById: string;
-  }) {
-    return prisma.affiliateLink.create({
+  async create(
+    data: {
+      offerId?: string;
+      originalUrl: string;
+      affiliateUrl: string;
+      provider?: string;
+      subId1?: string;
+      subId2?: string;
+      status?: string;
+      createdById: string;
+    },
+    db: typeof prisma | Prisma.TransactionClient = prisma
+  ) {
+    return db.affiliateLink.create({
       data: {
         offerId: data.offerId,
         originalUrl: data.originalUrl,
