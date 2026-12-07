@@ -4,6 +4,10 @@ import type {
   DiscoveredProductItem,
   SearchDiscoveryParams,
   ImportProductResponse,
+  SerpApiPreviewRequest,
+  SerpApiPreviewResponse,
+  SerpApiImportRequest,
+  SerpApiImportResponse,
 } from "./types";
 
 export const productDiscoveryService = {
@@ -70,5 +74,48 @@ export const productDiscoveryService = {
 
     return response.data.data;
   },
-};
 
+  /**
+   * Run read-only SerpAPI Google Shopping preview with catalog matching and duplicate detection.
+   * Endpoint: POST /api/v1/product-manager/discovery/serpapi/preview
+   */
+  async previewSerpApiDiscovery(
+    payload: SerpApiPreviewRequest
+  ): Promise<SerpApiPreviewResponse> {
+    const response = await apiClient.post<ApiResponse<SerpApiPreviewResponse>>(
+      "/product-manager/discovery/serpapi/preview",
+      payload,
+      { timeout: 90000 }
+    );
+
+    if (!response.data.data) {
+      throw new Error(
+        response.data.message || "Failed to generate SerpAPI discovery preview"
+      );
+    }
+
+    return response.data.data;
+  },
+
+  /**
+   * Persist an explicitly selected merchant offer into DRAFT catalog state.
+   * Endpoint: POST /api/v1/product-manager/discovery/serpapi/import
+   */
+  async importSerpApiDiscovery(
+    payload: SerpApiImportRequest
+  ): Promise<SerpApiImportResponse> {
+    const response = await apiClient.post<ApiResponse<SerpApiImportResponse>>(
+      "/product-manager/discovery/serpapi/import",
+      payload,
+      { timeout: 45000 }
+    );
+
+    if (!response.data.data) {
+      throw new Error(
+        response.data.message || "Failed to import selected SerpAPI offer"
+      );
+    }
+
+    return response.data.data;
+  },
+};
