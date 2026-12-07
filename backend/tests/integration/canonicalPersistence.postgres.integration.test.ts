@@ -1,6 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { PrismaClient } from '@prisma/client';
 import { OfferRepository } from '../../src/repositories/offer.repository.js';
 import { extractMerchantCanonicalIdentity } from '../../src/utils/merchantCanonicalIdentity.js';
@@ -277,91 +277,108 @@ describe.skipIf(!canRunPostgresIntegration)(
         WHERE "canonical_key" IS NOT NULL AND "status" NOT IN ('REJECTED', 'EXPIRED')
       `);
 
-      const fkPidA = extractMerchantCanonicalIdentity(
-        'https://www.flipkart.com/phone/p/itmpg0001?pid=PGPID01',
-        'flipkart'
-      );
-      const fkPidB = extractMerchantCanonicalIdentity(
-        'https://www.flipkart.com/phone/p/itmpg0001?pid=PGPID02',
-        'flipkart'
-      );
+      const createdIds: string[] = [];
+      try {
+        const fkPidA = extractMerchantCanonicalIdentity(
+          'https://www.flipkart.com/phone/p/itmpg0001?pid=PGPID01',
+          'flipkart'
+        );
+        const fkPidB = extractMerchantCanonicalIdentity(
+          'https://www.flipkart.com/phone/p/itmpg0001?pid=PGPID02',
+          'flipkart'
+        );
 
-      // Different Flipkart PIDs succeed
-      const oA = await offerRepo.create(
-        {
-          productId: 'prod-it-1',
-          merchantId: 'merch-flipkart',
-          title: 'FK PID A',
-          originalPrice: 30000,
-          sellingPrice: 25000,
-          discountPercentage: 16.67,
-          originalUrl: 'https://www.flipkart.com/phone/p/itmpg0001?pid=PGPID01',
-          canonicalKey: fkPidA.canonicalKey,
-          canonicalUrl: fkPidA.canonicalUrl,
-          createdById: 'user-pm-1',
-        },
-        pgClient
-      );
-      const oB = await offerRepo.create(
-        {
-          productId: 'prod-it-1',
-          merchantId: 'merch-flipkart',
-          title: 'FK PID B',
-          originalPrice: 32000,
-          sellingPrice: 27000,
-          discountPercentage: 15.63,
-          originalUrl: 'https://www.flipkart.com/phone/p/itmpg0001?pid=PGPID02',
-          canonicalKey: fkPidB.canonicalKey,
-          canonicalUrl: fkPidB.canonicalUrl,
-          createdById: 'user-pm-1',
-        },
-        pgClient
-      );
-      expect(oA.id).not.toBe(oB.id);
-
-      // Duplicate active (merch-flipkart, fkPidA.canonicalKey) violates partial unique index -> P2002
-      await expect(
-        offerRepo.create(
+        // Different Flipkart PIDs succeed
+        const oA = await offerRepo.create(
           {
             productId: 'prod-it-1',
             merchantId: 'merch-flipkart',
-            title: 'FK PID A Duplicate',
+            title: 'FK PID A',
             originalPrice: 30000,
-            sellingPrice: 24000,
-            discountPercentage: 20,
-            originalUrl: 'https://www.flipkart.com/alt/p/itmpg0001?pid=PGPID01',
+            sellingPrice: 25000,
+            discountPercentage: 16.67,
+            originalUrl: 'https://www.flipkart.com/phone/p/itmpg0001?pid=PGPID01',
             canonicalKey: fkPidA.canonicalKey,
             canonicalUrl: fkPidA.canonicalUrl,
             createdById: 'user-pm-1',
           },
           pgClient
-        )
-      ).rejects.toMatchObject({ code: 'P2002' });
+        );
+        createdIds.push(oA.id);
 
-      // Historical REJECTED offer with same key succeeds under partial unique index
-      const rejected = await offerRepo.create(
-        {
-          productId: 'prod-it-1',
-          merchantId: 'merch-flipkart',
-          title: 'FK PID A Rejected',
-          originalPrice: 30000,
-          sellingPrice: 24000,
-          discountPercentage: 20,
-          originalUrl: 'https://www.flipkart.com/rej/p/itmpg0001?pid=PGPID01',
-          canonicalKey: fkPidA.canonicalKey,
-          canonicalUrl: fkPidA.canonicalUrl,
-          status: 'REJECTED',
-          createdById: 'user-pm-1',
-        },
-        pgClient
-      );
-      expect(rejected.status).toBe('REJECTED');
+        const oB = await offerRepo.create(
+          {
+            productId: 'prod-it-1',
+            merchantId: 'merch-flipkart',
+            title: 'FK PID B',
+            originalPrice: 32000,
+            sellingPrice: 27000,
+            discountPercentage: 15.63,
+            originalUrl: 'https://www.flipkart.com/phone/p/itmpg0001?pid=PGPID02',
+            canonicalKey: fkPidB.canonicalKey,
+            canonicalUrl: fkPidB.canonicalUrl,
+            createdById: 'user-pm-1',
+          },
+          pgClient
+        );
+        createdIds.push(oB.id);
+        expect(oA.id).not.toBe(oB.id);
+
+        // Duplicate active (merch-flipkart, fkPidA.canonicalKey) violates partial unique index -> P2002
+        await expect(
+          offerRepo.create(
+            {
+              productId: 'prod-it-1',
+              merchantId: 'merch-flipkart',
+              title: 'FK PID A Duplicate',
+              originalPrice: 30000,
+              sellingPrice: 24000,
+              discountPercentage: 20,
+              originalUrl: 'https://www.flipkart.com/alt/p/itmpg0001?pid=PGPID01',
+              canonicalKey: fkPidA.canonicalKey,
+              canonicalUrl: fkPidA.canonicalUrl,
+              createdById: 'user-pm-1',
+            },
+            pgClient
+          )
+        ).rejects.toMatchObject({ code: 'P2002' });
+
+        // Historical REJECTED offer with same key succeeds under partial unique index
+        const rejected = await offerRepo.create(
+          {
+            productId: 'prod-it-1',
+            merchantId: 'merch-flipkart',
+            title: 'FK PID A Rejected',
+            originalPrice: 30000,
+            sellingPrice: 24000,
+            discountPercentage: 20,
+            originalUrl: 'https://www.flipkart.com/rej/p/itmpg0001?pid=PGPID01',
+            canonicalKey: fkPidA.canonicalKey,
+            canonicalUrl: fkPidA.canonicalUrl,
+            status: 'REJECTED',
+            createdById: 'user-pm-1',
+          },
+          pgClient
+        );
+        createdIds.push(rejected.id);
+        expect(rejected.status).toBe('REJECTED');
+      } finally {
+        await pgClient.$executeRawUnsafe(
+          `DROP INDEX IF EXISTS "${ephemeralSchema}"."offers_it_merchant_canonical_active_uidx"`
+        );
+        if (createdIds.length > 0) {
+          await pgClient.offer.deleteMany({ where: { id: { in: createdIds } } });
+        }
+      }
     });
 
     describe('Phase 2.5.6 Stage 1.3 Partial Unique Index Verification Guard (PostgreSQL 16)', () => {
-      async function dropTargetIndexIfExists() {
+      async function dropTestUniqueIndexesIfExist() {
         await pgClient.$executeRawUnsafe(
           `DROP INDEX IF EXISTS "${ephemeralSchema}"."${OFFER_PARTIAL_UNIQUE_INDEX_NAME}"`
+        );
+        await pgClient.$executeRawUnsafe(
+          `DROP INDEX IF EXISTS "${ephemeralSchema}"."offers_it_merchant_canonical_active_uidx"`
         );
       }
 
@@ -374,12 +391,19 @@ describe.skipIf(!canRunPostgresIntegration)(
         });
       }
 
+      beforeEach(async () => {
+        await dropTestUniqueIndexesIfExist();
+      });
+
+      afterEach(async () => {
+        await dropTestUniqueIndexesIfExist();
+      });
+
       afterAll(async () => {
-        await dropTargetIndexIfExists();
+        await dropTestUniqueIndexesIfExist();
       });
 
       it('creates and verifies the partial unique index when missing on a fresh schema', async () => {
-        await dropTargetIndexIfExists();
         await runMigrationStatementsInTx();
 
         const rows = (await pgClient.$queryRawUnsafe(
@@ -397,12 +421,9 @@ describe.skipIf(!canRunPostgresIntegration)(
         expect(target.indnatts).toBe(2);
         expect(target.ordered_key_columns).toEqual(['merchantId', 'canonical_key']);
         expect(target.predicate_expr).toBe(EXPECTED_OFFER_INDEX_PREDICATE_EXPR);
-
-        await dropTargetIndexIfExists();
       });
 
       it('passes cleanly when a valid concurrent index with exact schema, columns, and predicate already exists', async () => {
-        await dropTargetIndexIfExists();
         await pgClient.$executeRawUnsafe(
           buildCreateOfferPartialUniqueIndexSql({
             schemaName: ephemeralSchema,
@@ -412,7 +433,6 @@ describe.skipIf(!canRunPostgresIntegration)(
         );
 
         await expect(runMigrationStatementsInTx()).resolves.toBeUndefined();
-        await dropTargetIndexIfExists();
       });
 
       it('fails loudly when an existing index has wrong column order, extra columns, or INCLUDE columns', async () => {
@@ -423,14 +443,12 @@ describe.skipIf(!canRunPostgresIntegration)(
         ];
 
         for (const ddl of badDefinitions) {
-          await dropTargetIndexIfExists();
+          await dropTestUniqueIndexesIfExist();
           await pgClient.$executeRawUnsafe(ddl);
           await expect(
             pgClient.$executeRawUnsafe(buildOfferPartialUniqueIndexPreconditionSql(ephemeralSchema))
           ).rejects.toThrow(/Precondition failed/);
         }
-
-        await dropTargetIndexIfExists();
       });
 
       it('fails loudly when an existing index has a wrong or missing partial predicate', async () => {
@@ -441,18 +459,15 @@ describe.skipIf(!canRunPostgresIntegration)(
         ];
 
         for (const ddl of badPredicates) {
-          await dropTargetIndexIfExists();
+          await dropTestUniqueIndexesIfExist();
           await pgClient.$executeRawUnsafe(ddl);
           await expect(
             pgClient.$executeRawUnsafe(buildOfferPartialUniqueIndexPreconditionSql(ephemeralSchema))
           ).rejects.toThrow(/Precondition failed/);
         }
-
-        await dropTargetIndexIfExists();
       });
 
       it('fails loudly when an existing index with the target name is non-unique', async () => {
-        await dropTargetIndexIfExists();
         await pgClient.$executeRawUnsafe(`
           CREATE INDEX "${OFFER_PARTIAL_UNIQUE_INDEX_NAME}"
           ON "${ephemeralSchema}"."offers"("merchantId", "canonical_key")
@@ -462,12 +477,9 @@ describe.skipIf(!canRunPostgresIntegration)(
         await expect(
           pgClient.$executeRawUnsafe(buildOfferPartialUniqueIndexPreconditionSql(ephemeralSchema))
         ).rejects.toThrow(/Precondition failed/);
-
-        await dropTargetIndexIfExists();
       });
 
       it('fails loudly when a previous CONCURRENTLY build left a real INVALID index (indisvalid = false)', async () => {
-        await dropTargetIndexIfExists();
         const dupId = extractMerchantCanonicalIdentity('https://www.amazon.in/dp/B0PGINV001', 'amazon');
         const o1 = await offerRepo.create(
           {
@@ -527,7 +539,7 @@ describe.skipIf(!canRunPostgresIntegration)(
             pgClient.$executeRawUnsafe(buildOfferPartialUniqueIndexPostconditionSql(ephemeralSchema))
           ).rejects.toThrow(/Postcondition failed/);
         } finally {
-          await dropTargetIndexIfExists();
+          await dropTestUniqueIndexesIfExist();
           await pgClient.offer.deleteMany({ where: { id: { in: [o1.id, o2.id] } } });
         }
       });
