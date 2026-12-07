@@ -623,7 +623,7 @@ describe.skipIf(!canRunPostgresIntegration)(
 
         await dropTargetIndexIfExists();
 
-        const dupId = extractMerchantCanonicalIdentity('https://www.amazon.in/dp/B0PGSTG5INV', 'amazon');
+        const dupId = extractMerchantCanonicalIdentity('https://www.amazon.in/dp/B0STG5INV1', 'amazon');
         const o1 = await offerRepo.create(
           {
             productId: 'prod-it-1',
@@ -632,7 +632,7 @@ describe.skipIf(!canRunPostgresIntegration)(
             originalPrice: 1000,
             sellingPrice: 800,
             discountPercentage: 20,
-            originalUrl: 'https://www.amazon.in/dp/B0PGSTG5INV',
+            originalUrl: 'https://www.amazon.in/dp/B0STG5INV1',
             canonicalKey: dupId.canonicalKey,
             canonicalUrl: dupId.canonicalUrl,
             createdById: 'user-pm-1',
@@ -647,7 +647,7 @@ describe.skipIf(!canRunPostgresIntegration)(
             originalPrice: 1000,
             sellingPrice: 790,
             discountPercentage: 21,
-            originalUrl: 'https://www.amazon.in/dp/B0PGSTG5INV?tag=dup',
+            originalUrl: 'https://www.amazon.in/dp/B0STG5INV1?tag=dup',
             canonicalKey: dupId.canonicalKey,
             canonicalUrl: dupId.canonicalUrl,
             createdById: 'user-pm-1',
@@ -674,7 +674,7 @@ describe.skipIf(!canRunPostgresIntegration)(
       });
 
       it('fails migration cleanly when duplicate active data exists and rolls back without creating an index', async () => {
-        const dupId = extractMerchantCanonicalIdentity('https://www.amazon.in/dp/B0PGSTG5DUP', 'amazon');
+        const dupId = extractMerchantCanonicalIdentity('https://www.amazon.in/dp/B0STG5DUP1', 'amazon');
         const o1 = await offerRepo.create(
           {
             productId: 'prod-it-1',
@@ -683,7 +683,7 @@ describe.skipIf(!canRunPostgresIntegration)(
             originalPrice: 2000,
             sellingPrice: 1500,
             discountPercentage: 25,
-            originalUrl: 'https://www.amazon.in/dp/B0PGSTG5DUP',
+            originalUrl: 'https://www.amazon.in/dp/B0STG5DUP1',
             canonicalKey: dupId.canonicalKey,
             canonicalUrl: dupId.canonicalUrl,
             status: 'PUBLISHED',
@@ -699,7 +699,7 @@ describe.skipIf(!canRunPostgresIntegration)(
             originalPrice: 2000,
             sellingPrice: 1450,
             discountPercentage: 28,
-            originalUrl: 'https://www.amazon.in/dp/B0PGSTG5DUP?tag=2',
+            originalUrl: 'https://www.amazon.in/dp/B0STG5DUP1?tag=2',
             canonicalKey: dupId.canonicalKey,
             canonicalUrl: dupId.canonicalUrl,
             status: 'DRAFT',
@@ -723,8 +723,8 @@ describe.skipIf(!canRunPostgresIntegration)(
       });
 
       it('allows REJECTED/EXPIRED duplicates and NULL/distinct canonical identities while blocking active duplicates', async () => {
-        const sharedAmzId = extractMerchantCanonicalIdentity('https://www.amazon.in/dp/B0PGSTG5HIST', 'amazon');
-        const otherAmzId = extractMerchantCanonicalIdentity('https://www.amazon.in/dp/B0PGSTG5OTHR', 'amazon');
+        const sharedAmzId = extractMerchantCanonicalIdentity('https://www.amazon.in/dp/B0STG5HST1', 'amazon');
+        const otherAmzId = extractMerchantCanonicalIdentity('https://www.amazon.in/dp/B0STG5OTH1', 'amazon');
         const createdIds: string[] = [];
 
         try {
@@ -736,7 +736,7 @@ describe.skipIf(!canRunPostgresIntegration)(
               originalPrice: 5000,
               sellingPrice: 4000,
               discountPercentage: 20,
-              originalUrl: 'https://www.amazon.in/dp/B0PGSTG5HIST',
+              originalUrl: 'https://www.amazon.in/dp/B0STG5HST1',
               canonicalKey: sharedAmzId.canonicalKey,
               canonicalUrl: sharedAmzId.canonicalUrl,
               status: 'REJECTED',
@@ -754,7 +754,7 @@ describe.skipIf(!canRunPostgresIntegration)(
               originalPrice: 5000,
               sellingPrice: 3900,
               discountPercentage: 22,
-              originalUrl: 'https://www.amazon.in/dp/B0PGSTG5HIST?tag=exp',
+              originalUrl: 'https://www.amazon.in/dp/B0STG5HST1?tag=exp',
               canonicalKey: sharedAmzId.canonicalKey,
               canonicalUrl: sharedAmzId.canonicalUrl,
               status: 'EXPIRED',
@@ -772,7 +772,7 @@ describe.skipIf(!canRunPostgresIntegration)(
               originalPrice: 5000,
               sellingPrice: 3800,
               discountPercentage: 24,
-              originalUrl: 'https://www.amazon.in/dp/B0PGSTG5HIST?tag=live',
+              originalUrl: 'https://www.amazon.in/dp/B0STG5HST1?tag=live',
               canonicalKey: sharedAmzId.canonicalKey,
               canonicalUrl: sharedAmzId.canonicalUrl,
               status: 'PUBLISHED',
@@ -794,7 +794,7 @@ describe.skipIf(!canRunPostgresIntegration)(
               originalPrice: 5000,
               sellingPrice: 3700,
               discountPercentage: 26,
-              originalUrl: 'https://www.amazon.in/dp/B0PGSTG5OTHR',
+              originalUrl: 'https://www.amazon.in/dp/B0STG5OTH1',
               canonicalKey: otherAmzId.canonicalKey,
               canonicalUrl: otherAmzId.canonicalUrl,
               status: 'PUBLISHED',
@@ -832,7 +832,7 @@ describe.skipIf(!canRunPostgresIntegration)(
               originalPrice: 5000,
               sellingPrice: 3950,
               discountPercentage: 21,
-              originalUrl: 'https://www.amazon.in/dp/B0PGSTG5HIST?tag=rej2',
+              originalUrl: 'https://www.amazon.in/dp/B0STG5HST1?tag=rej2',
               canonicalKey: sharedAmzId.canonicalKey,
               canonicalUrl: sharedAmzId.canonicalUrl,
               status: 'REJECTED',
@@ -871,7 +871,7 @@ describe.skipIf(!canRunPostgresIntegration)(
                 originalPrice: 5000,
                 sellingPrice: 3500,
                 discountPercentage: 30,
-                originalUrl: 'https://www.amazon.in/dp/B0PGSTG5HIST?tag=conflict',
+                originalUrl: 'https://www.amazon.in/dp/B0STG5HST1?tag=conflict',
                 canonicalKey: sharedAmzId.canonicalKey,
                 canonicalUrl: sharedAmzId.canonicalUrl,
                 status: 'PENDING_APPROVAL',
