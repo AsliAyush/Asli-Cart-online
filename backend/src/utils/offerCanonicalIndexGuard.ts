@@ -293,3 +293,223 @@ export function buildOfferPartialUniqueIndexMigrationStatements(schemaName = 'pu
     buildOfferPartialUniqueIndexPostconditionSql(schemaName),
   ];
 }
+
+const PG_DOLLAR_TAG_REGEX = /^\$(?:[a-zA-Z_][a-zA-Z0-9_]*)?\$/;
+
+/**
+ * Splits a PostgreSQL migration SQL script into top-level executable statements while
+ * preserving single-quoted strings, double-quoted identifiers, dollar-quoted PL/pgSQL
+ * blocks (e.g. `DO $$ ... END $$;`), line comments (`--`), and block comments (`/* ... *\/`).
+ */
+export function splitPgSqlStatements(sql: string): string[] {
+  const statements: string[] = [];
+  let current = '';
+  let inSingleQuote = false;
+  let inDoubleQuote = false;
+  let inLineComment = false;
+  let blockCommentDepth = 0;
+  let dollarTag: string | null = null;
+
+  for (let i = 0; i < sql.length; i += 1) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+
+    if (inLineComment) {
+      if (ch === '\n') {
+        inLineComment = false;
+        current += '\n';
+      }
+      continue;
+    }
+
+    if (blockCommentDepth > 0) {
+      if (ch === '/' && next === '*') {
+        blockCommentDepth += 1;
+        i += 1;
+      } else if (ch === '*' && next === '/') {
+        blockCommentDepth -= 1;
+        i += 1;
+      }
+      continue;
+    }
+
+    if (dollarTag !== null) {
+      if (ch === '$' && sql.startsWith(dollarTag, i)) {
+        current += dollarTag;
+        i += dollarTag.length - 1;
+        dollarTag = null;
+        continue;
+      }
+      current += ch;
+      continue;
+    }
+
+    if (inSingleQuote) {
+      current += ch;
+      if (ch === "'" && next === "'") {
+        current += next;
+        i += 1;
+      } else if (ch === "'") {
+        inSingleQuote = false;
+      }
+      continue;
+    }
+
+    if (inDoubleQuote) {
+      current += ch;
+      if (ch === '"' && next === '"') {
+        current += next;
+        i += 1;
+      } else if (ch === '"') {
+        inDoubleQuote = false;
+      }
+      continue;
+    }
+
+    if (ch === '-' && next === '-') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      blockCommentDepth = 1;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "'") {
+      inSingleQuote = true;
+      current += ch;
+      continue;
+    }
+
+    if (ch === '"') {
+      inDoubleQuote = true;
+      current += ch;
+      continue;
+    }
+
+    if (ch === '$') {
+      const match = PG_DOLLAR_TAG_REGEX.exec(sql.slice(i));
+      if (match) {
+        dollarTag = match[0];
+        current += dollarTag;
+        i += dollarTag.length - 1;
+        continue;
+      }
+    }
+
+    if (ch === ';') {
+      const trimmed = current.trim();
+      if (trimmed.length > 0) {
+        statements.push(trimmed);
+      }
+      current = '';
+      continue;
+    }
+
+    current += ch;
+  }
+
+  const trailing = current.trim();
+  if (trailing.length > 0) {
+    statements.push(trailing);
+  }
+  return statements;
+}
+
+export interface PrismaMigrateDiffClassification {
+  rawSql: string;
+  statements: string[];
+  hasAnyStatements: boolean;
+  dropsPartialUniqueIndex: boolean;
+  dropsCanonicalKeyIndex: boolean;
+  otherIndexStatements: string[];
+  alterTableStatements: string[];
+  tableLifecycleStatements: string[];
+  unexpectedStatements: string[];
+  driftKind: 'NONE' | 'PARTIAL_UNIQUE_INDEX_ONLY' | 'UNEXPECTED_DRIFT';
+  partialIndexLimitationNote: string | null;
+}
+
+const DROP_PARTIAL_UNIQUE_INDEX_REGEX =
+  /^DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?(?:(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_]*)\.)?"?offers_merchant_canonical_active_uidx"?(?:\s+RESTRICT)?$/i;
+
+const DROP_CANONICAL_KEY_INDEX_REGEX =
+  /^DROP\s+INDEX\s+(?:IF\s+EXISTS\s+)?(?:(?:"[^"]+"|[a-zA-Z_][a-zA-Z0-9_]*)\.)?"?offers_merchantId_canonical_key_idx"?(?:\s+(?:CASCADE|RESTRICT))?$/i;
+
+/**
+ * Classifies SQL produced by `prisma migrate diff --script` to distinguish the expected
+ * PostgreSQL-only partial unique index limitation (`offers_merchant_canonical_active_uidx`)
+ * from any unexpected table, column, type, or index drift.
+ */
+export function classifyPrismaMigrateDiffSql(diffSql: string): PrismaMigrateDiffClassification {
+  const statements = splitPgSqlStatements(diffSql);
+  let dropsPartialUniqueIndex = false;
+  let dropsCanonicalKeyIndex = false;
+  const otherIndexStatements: string[] = [];
+  const alterTableStatements: string[] = [];
+  const tableLifecycleStatements: string[] = [];
+  const unexpectedStatements: string[] = [];
+
+  for (const stmt of statements) {
+    const normalized = stmt.replace(/\s+/g, ' ').trim();
+
+    if (DROP_PARTIAL_UNIQUE_INDEX_REGEX.test(normalized)) {
+      dropsPartialUniqueIndex = true;
+      continue;
+    }
+
+    if (DROP_CANONICAL_KEY_INDEX_REGEX.test(normalized)) {
+      dropsCanonicalKeyIndex = true;
+      unexpectedStatements.push(normalized);
+      continue;
+    }
+
+    if (/^(?:CREATE\s+(?:UNIQUE\s+)?INDEX|DROP\s+INDEX)\b/i.test(normalized)) {
+      otherIndexStatements.push(normalized);
+      unexpectedStatements.push(normalized);
+      continue;
+    }
+
+    if (/^ALTER\s+TABLE\b/i.test(normalized)) {
+      alterTableStatements.push(normalized);
+      unexpectedStatements.push(normalized);
+      continue;
+    }
+
+    if (/^(?:CREATE|DROP)\s+TABLE\b/i.test(normalized)) {
+      tableLifecycleStatements.push(normalized);
+      unexpectedStatements.push(normalized);
+      continue;
+    }
+
+    unexpectedStatements.push(normalized);
+  }
+
+  const driftKind: PrismaMigrateDiffClassification['driftKind'] =
+    unexpectedStatements.length > 0
+      ? 'UNEXPECTED_DRIFT'
+      : dropsPartialUniqueIndex
+        ? 'PARTIAL_UNIQUE_INDEX_ONLY'
+        : 'NONE';
+
+  const partialIndexLimitationNote = dropsPartialUniqueIndex
+    ? `Prisma migrate diff emitted DROP INDEX for "${OFFER_PARTIAL_UNIQUE_INDEX_NAME}" because schema.prisma (Prisma ORM 6.19.3) cannot natively represent PostgreSQL partial unique indexes (WHERE canonical_key IS NOT NULL AND status NOT IN ('REJECTED', 'EXPIRED')). Do NOT apply generated diff SQL blindly; this index must remain SQL-managed.`
+    : null;
+
+  return {
+    rawSql: diffSql,
+    statements,
+    hasAnyStatements: statements.length > 0,
+    dropsPartialUniqueIndex,
+    dropsCanonicalKeyIndex,
+    otherIndexStatements,
+    alterTableStatements,
+    tableLifecycleStatements,
+    unexpectedStatements,
+    driftKind,
+    partialIndexLimitationNote,
+  };
+}

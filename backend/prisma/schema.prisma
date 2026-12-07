@@ -248,6 +248,9 @@ model Offer {
 
   @@index([productId])
   @@index([merchantId])
+  // Note: Active uniqueness is enforced in PostgreSQL via partial unique index
+  // "offers_merchant_canonical_active_uidx" (WHERE canonical_key IS NOT NULL AND status NOT IN ('REJECTED', 'EXPIRED'))
+  // managed in SQL migration 20261207110000_add_offer_active_canonical_unique_index.
   @@index([merchantId, canonicalKey])
   @@index([status])
   @@index([createdById])
