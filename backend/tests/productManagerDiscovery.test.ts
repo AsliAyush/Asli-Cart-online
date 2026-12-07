@@ -5,6 +5,7 @@ import { setupTestEnvironment } from './testHelper.js';
 import { MockProductDiscoveryProvider } from '../src/infra/integrations/discovery/mockDiscovery.provider.js';
 import type { DiscoveredItem } from '../src/infra/integrations/discovery/discovery.interface.js';
 import { distributedLock } from '../src/infra/lock/distributedLock.js';
+import { closeRedisConnection } from '../src/infra/redis/redis.js';
 import { cuelinksClient } from '../src/infra/integrations/cuelinks/cuelinksClient.js';
 import { cuelinksLinkConversionService } from '../src/services/cuelinksLinkConversion.service.js';
 
@@ -785,6 +786,8 @@ describe('Product Discovery Module', () => {
       vi.spyOn(distributedLock, 'acquireLock').mockResolvedValueOnce({
         acquired: false,
         token: null,
+        ttlSeconds: 60,
+        resourceKey: 'discovery:import:ext:merch-amazon:LOCK-BUSY-1',
       });
 
       const res = await request(app)
@@ -802,9 +805,12 @@ describe('Product Discovery Module', () => {
     it('should fail closed (503) in production when Redis distributed lock backend is unavailable', async () => {
       const originalNodeEnv = process.env.NODE_ENV;
       const originalEnableMock = process.env.ENABLE_MOCK_DISCOVERY;
+      const originalRedisUrl = process.env.REDIS_URL;
       try {
         process.env.NODE_ENV = 'production';
         process.env.ENABLE_MOCK_DISCOVERY = 'true';
+        process.env.REDIS_URL = '';
+        await closeRedisConnection();
 
         vi.spyOn(MockProductDiscoveryProvider.prototype, 'getDiscoveredById').mockResolvedValueOnce(
           makeItem({
@@ -829,6 +835,12 @@ describe('Product Discovery Module', () => {
         } else {
           process.env.ENABLE_MOCK_DISCOVERY = originalEnableMock;
         }
+        if (originalRedisUrl === undefined) {
+          delete process.env.REDIS_URL;
+        } else {
+          process.env.REDIS_URL = originalRedisUrl;
+        }
+        await closeRedisConnection();
       }
     });
 

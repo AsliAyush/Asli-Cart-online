@@ -42,6 +42,8 @@ describe('Phase 3.2A — SerpAPI Discovery Service & Dry-Run Preview API', () =>
 
   const originalSerpApiEnabled = env.SERPAPI_ENABLED;
   const originalSerpApiKey = env.SERPAPI_API_KEY;
+  const originalProcessSerpApiEnabled = process.env.SERPAPI_ENABLED;
+  const originalProcessSerpApiKey = process.env.SERPAPI_API_KEY;
   const TEST_SECRET_KEY = 'serpapi-secret-test-key-xyz-999';
 
   beforeEach(async () => {
@@ -73,11 +75,23 @@ describe('Phase 3.2A — SerpAPI Discovery Service & Dry-Run Preview API', () =>
     });
 
     app = createApp();
+    process.env.SERPAPI_ENABLED = 'true';
+    process.env.SERPAPI_API_KEY = TEST_SECRET_KEY;
     (env as any).SERPAPI_ENABLED = true;
     (env as any).SERPAPI_API_KEY = TEST_SECRET_KEY;
   });
 
   afterEach(() => {
+    if (originalProcessSerpApiEnabled === undefined) {
+      delete process.env.SERPAPI_ENABLED;
+    } else {
+      process.env.SERPAPI_ENABLED = originalProcessSerpApiEnabled;
+    }
+    if (originalProcessSerpApiKey === undefined) {
+      delete process.env.SERPAPI_API_KEY;
+    } else {
+      process.env.SERPAPI_API_KEY = originalProcessSerpApiKey;
+    }
     (env as any).SERPAPI_ENABLED = originalSerpApiEnabled;
     (env as any).SERPAPI_API_KEY = originalSerpApiKey;
     vi.restoreAllMocks();
@@ -106,6 +120,7 @@ describe('Phase 3.2A — SerpAPI Discovery Service & Dry-Run Preview API', () =>
   }
 
   it('rejects requests when SERPAPI_ENABLED=false without making HTTP calls or DB writes', async () => {
+    process.env.SERPAPI_ENABLED = 'false';
     (env as any).SERPAPI_ENABLED = false;
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
@@ -124,6 +139,9 @@ describe('Phase 3.2A — SerpAPI Discovery Service & Dry-Run Preview API', () =>
   });
 
   it('rejects requests when SERPAPI_API_KEY is missing without calling fetch', async () => {
+    process.env.SERPAPI_ENABLED = 'true';
+    process.env.SERPAPI_API_KEY = '';
+    (env as any).SERPAPI_ENABLED = true;
     (env as any).SERPAPI_API_KEY = '';
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);

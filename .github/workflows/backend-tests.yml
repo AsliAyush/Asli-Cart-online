@@ -61,20 +61,17 @@ jobs:
 
     env:
       NODE_ENV: test
-      TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/aslicart_test
-      TEST_REDIS_URL: redis://localhost:6379
       DATABASE_URL: postgresql://postgres:postgres@localhost:5432/aslicart_test
-      REDIS_URL: redis://localhost:6379
       JWT_ACCESS_SECRET: ci-isolated-test-jwt-access-secret-min-32-chars
       JWT_REFRESH_SECRET: ci-isolated-test-jwt-refresh-secret-min-32-chars
       SERPAPI_ENABLED: 'false'
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
           cache: 'npm'
@@ -87,12 +84,19 @@ jobs:
         run: npx prisma generate
 
       - name: Run backend unit and mocked API tests
+        env:
+          REDIS_URL: ''
         run: npm test
 
       - name: Run isolated PostgreSQL integration tests
+        env:
+          TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/aslicart_test
         run: npx vitest run --config vitest.integration.config.ts tests/integration/canonicalPersistence.postgres.integration.test.ts --reporter=verbose
 
       - name: Run isolated Redis integration tests
+        env:
+          TEST_REDIS_URL: redis://localhost:6379
+          REDIS_URL: redis://localhost:6379
         run: npx vitest run --config vitest.integration.config.ts tests/integration/distributedLock.redis.integration.test.ts --reporter=verbose
 
       - name: Run TypeScript typecheck

@@ -5,6 +5,7 @@ import { cuelinksTransactionSyncService } from '../src/services/cuelinksTransact
 import { cuelinksReportService } from '../src/services/cuelinksReport.service.js';
 import { cuelinksClient } from '../src/infra/integrations/cuelinks/cuelinksClient.js';
 import { distributedLock } from '../src/infra/lock/distributedLock.js';
+import { closeRedisConnection } from '../src/infra/redis/redis.js';
 import { startCuelinksTransactionScheduler, stopCuelinksTransactionScheduler } from '../src/cron/cuelinksTransactionScheduler.js';
 import { setupTestEnvironment } from './testHelper.js';
 
@@ -80,6 +81,24 @@ describe('Phase 4.1 — Cuelinks Transaction System Hardening', () => {
   });
 
   describe('1. Distributed Synchronization Lock & Instance Protection', () => {
+    const savedRedisUrl = process.env.REDIS_URL;
+
+    beforeEach(async () => {
+      // Simulate unavailable external Redis so unit lock & fail-closed tests run deterministically
+      // even when an isolated Redis service container is listening on localhost:6379 in CI.
+      process.env.REDIS_URL = '';
+      await closeRedisConnection();
+    });
+
+    afterEach(async () => {
+      if (savedRedisUrl === undefined) {
+        delete process.env.REDIS_URL;
+      } else {
+        process.env.REDIS_URL = savedRedisUrl;
+      }
+      await closeRedisConnection();
+    });
+
     it('should acquire lock, prevent concurrent sync, and release safely', async () => {
       const lock1 = await distributedLock.acquireLock('cuelinks:transaction:sync', 60);
       expect(lock1.acquired).toBe(true);
