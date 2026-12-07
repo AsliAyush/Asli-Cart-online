@@ -1,8 +1,20 @@
 import { env } from '../config/env.js';
 import {
+  SerpApiGlobalBudgetManager,
+  serpApiGlobalBudget,
+} from '../infra/cache/serpapiBudget.js';
+import {
+  SERPAPI_PREVIEW_CACHE_VERSION,
+  SerpApiPreviewCache,
+  buildSerpApiPreviewCacheKey,
+  buildSerpApiPreviewFingerprint,
+  serpApiPreviewCache,
+} from '../infra/cache/serpapiPreviewCache.js';
+import {
   serpApiClient,
   type SerpApiClient,
 } from '../infra/integrations/serpapi/serpapiClient.js';
+import { distributedLock, type DistributedLockManager } from '../infra/lock/distributedLock.js';
 import {
   cleanSerpApiString,
   normalizeGoogleShoppingResponse,
@@ -49,6 +61,8 @@ export const SERPAPI_DISCOVERY_LIMITS = {
   CATALOG_TARGETED_SEARCH_LIMIT: 20,
   MAX_CATALOG_TARGETED_QUERIES_PER_RUN: 15,
 } as const;
+
+export const SUPPORTED_SERPAPI_CURRENCIES = new Set(['INR']);
 
 const KNOWN_BRANDS = [
   'apple',
@@ -154,6 +168,7 @@ export interface SerpApiDiscoveryPreviewRequest {
   maxPrice?: number;
   gl?: string;
   hl?: string;
+  location?: string;
   currency?: string;
   allowedMerchants?: string[];
   minRating?: number;
@@ -233,6 +248,8 @@ export interface SerpApiDiscoveryPreviewProductGroup {
     brand: string | null;
     categoryId: string;
     mainImage: string | null;
+    hasValidMainImage: boolean;
+    imageValidationReason: string | null;
     extractedAttributes: ExtractedProductAttributes;
     googleProductIds: string[];
   };
@@ -281,6 +298,7 @@ export interface SerpApiDiscoveryPreviewResponse {
   filtersApplied: {
     gl: string;
     hl: string;
+    location: string | null;
     currency: string | null;
     minPrice: number | null;
     maxPrice: number | null;
@@ -303,6 +321,14 @@ export interface SerpApiDiscoveryPreviewResponse {
       | 'no_next_page'
       | 'rate_limited'
       | 'empty_results';
+    nextPageToken: string | null;
+  };
+  cache: {
+    hit: boolean;
+    keyVersion: string;
+    ttlSeconds: number;
+    cachedAt: string;
+    ageSeconds: number;
   };
   summary: {
     rawSearchResultsCount: number;
@@ -339,6 +365,12 @@ export interface SerpApiDiscoveryServiceDependencies {
   productRepo?: ProductRepository;
   offerRepo?: OfferRepository;
   discoveredProductRepo?: DiscoveredProductRepository;
+  previewCache?: SerpApiPreviewCache;
+  lockManager?: DistributedLockManager;
+  globalBudget?: SerpApiGlobalBudgetManager;
+  previewLockWaitMs?: number;
+  previewLockPollMs?: number;
+  previewLockRenewIntervalMs?: number;
 }
 
 interface ResolvedOfferWrapper {
@@ -666,6 +698,12 @@ export class SerpApiDiscoveryService {
   private readonly productRepo: ProductRepository;
   private readonly offerRepo: OfferRepository;
   private readonly discoveredProductRepo: DiscoveredProductRepository;
+  private readonly previewCache: SerpApiPreviewCache;
+  private readonly lockManager: DistributedLockManager;
+  private readonly globalBudget: SerpApiGlobalBudgetManager;
+  private readonly explicitPreviewLockWaitMs?: number;
+  private readonly previewLockPollMs: number;
+  private readonly explicitPreviewLockRenewIntervalMs?: number;
 
   constructor(deps?: SerpApiDiscoveryServiceDependencies) {
     this.client = deps?.client ?? serpApiClient;
@@ -675,6 +713,75 @@ export class SerpApiDiscoveryService {
     this.productRepo = deps?.productRepo ?? productRepository;
     this.offerRepo = deps?.offerRepo ?? offerRepository;
     this.discoveredProductRepo = deps?.discoveredProductRepo ?? discoveredProductRepository;
+    this.previewCache = deps?.previewCache ?? serpApiPreviewCache;
+    this.lockManager = deps?.lockManager ?? distributedLock;
+    this.globalBudget = deps?.globalBudget ?? serpApiGlobalBudget;
+    this.explicitPreviewLockWaitMs = deps?.previewLockWaitMs;
+    this.previewLockPollMs = Math.max(10, deps?.previewLockPollMs ?? 150);
+    this.explicitPreviewLockRenewIntervalMs = deps?.previewLockRenewIntervalMs;
+  }
+
+  private getResolvedLockRenewIntervalMs(lockTtlSeconds: number): number {
+    const ttlMs = lockTtlSeconds * 1000;
+    const maxSafeIntervalMs = Math.max(100, Math.floor(ttlMs / 2));
+    if (
+      this.explicitPreviewLockRenewIntervalMs !== undefined &&
+      Number.isFinite(this.explicitPreviewLockRenewIntervalMs)
+    ) {
+      return Math.max(20, Math.min(Math.trunc(this.explicitPreviewLockRenewIntervalMs), maxSafeIntervalMs));
+    }
+    return Math.min(maxSafeIntervalMs, Math.max(1000, Math.floor(ttlMs / 3)));
+  }
+
+  private formatCacheHitResponse(
+    cached: SerpApiDiscoveryPreviewResponse,
+    ttlSeconds: number
+  ): SerpApiDiscoveryPreviewResponse {
+    const cachedAt = cached.cache?.cachedAt || new Date().toISOString();
+    const cachedAtMs = Date.parse(cachedAt);
+    const ageSeconds = Number.isFinite(cachedAtMs)
+      ? Math.max(0, Math.floor((Date.now() - cachedAtMs) / 1000))
+      : 0;
+    return {
+      ...cached,
+      cache: {
+        hit: true,
+        keyVersion: SERPAPI_PREVIEW_CACHE_VERSION,
+        ttlSeconds,
+        cachedAt,
+        ageSeconds,
+      },
+    };
+  }
+
+  private getResolvedLockTtlSeconds(): number {
+    const raw =
+      process.env.SERPAPI_PREVIEW_LOCK_TTL_SECONDS !== undefined
+        ? Number(process.env.SERPAPI_PREVIEW_LOCK_TTL_SECONDS)
+        : env.SERPAPI_PREVIEW_LOCK_TTL_SECONDS;
+    const candidate = Number.isFinite(raw) ? raw : env.SERPAPI_PREVIEW_LOCK_TTL_SECONDS;
+    return Math.min(120, Math.max(5, Math.trunc(candidate)));
+  }
+
+  private getResolvedLockWaitMs(): number {
+    if (this.explicitPreviewLockWaitMs !== undefined && Number.isFinite(this.explicitPreviewLockWaitMs)) {
+      return Math.min(5000, Math.max(0, Math.trunc(this.explicitPreviewLockWaitMs)));
+    }
+    const raw =
+      process.env.SERPAPI_PREVIEW_LOCK_WAIT_MS !== undefined
+        ? Number(process.env.SERPAPI_PREVIEW_LOCK_WAIT_MS)
+        : env.SERPAPI_PREVIEW_LOCK_WAIT_MS;
+    const candidate = Number.isFinite(raw) ? raw : env.SERPAPI_PREVIEW_LOCK_WAIT_MS;
+    return Math.min(5000, Math.max(0, Math.trunc(candidate)));
+  }
+
+  private async sleep(ms: number): Promise<void> {
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, ms);
+      if (typeof timer.unref === 'function') {
+        timer.unref();
+      }
+    });
   }
 
   /**
@@ -683,8 +790,12 @@ export class SerpApiDiscoveryService {
    * previews new vs duplicate offers and product matches WITHOUT writing anything to the database.
    */
   public async previewDiscovery(
-    request: SerpApiDiscoveryPreviewRequest
+    request: SerpApiDiscoveryPreviewRequest,
+    options?: { cacheScope?: string; signal?: AbortSignal }
   ): Promise<SerpApiDiscoveryPreviewResponse> {
+    if (options?.signal?.aborted) {
+      throw new AppError('SerpAPI discovery preview request was cancelled', 499);
+    }
     if (!this.client.isEnabled()) {
       throw AppError.serviceUnavailable('SerpAPI integration is disabled (SERPAPI_ENABLED=false)');
     }
@@ -719,7 +830,14 @@ export class SerpApiDiscoveryService {
 
     const gl = (cleanSerpApiString(request.gl) ?? 'in').toLowerCase();
     const hl = (cleanSerpApiString(request.hl) ?? 'en').toLowerCase();
+    const location = cleanSerpApiString(request.location) ?? null;
     const currencyFilter = cleanSerpApiString(request.currency)?.toUpperCase() ?? null;
+    if (currencyFilter && !SUPPORTED_SERPAPI_CURRENCIES.has(currencyFilter)) {
+      throw AppError.badRequest(
+        `Unsupported currency "${currencyFilter}": Asli Cart currently supports INR only`
+      );
+    }
+
     const minPrice = request.minPrice ?? null;
     const maxPrice = request.maxPrice ?? null;
     const minRating = request.minRating ?? null;
@@ -750,17 +868,276 @@ export class SerpApiDiscoveryService {
       )
     );
 
+    const ttlSeconds = this.previewCache.getResolvedTtlSeconds();
+    const fingerprint = buildSerpApiPreviewFingerprint({
+      query,
+      categoryId: activeCategory.id,
+      gl,
+      hl,
+      location,
+      currency: currencyFilter,
+      minPrice,
+      maxPrice,
+      minRating,
+      allowedMerchants: allowedMerchantSlugs ? Array.from(allowedMerchantSlugs) : null,
+      pageToken: request.pageToken ?? null,
+      start: request.start ?? null,
+      num: request.num ?? null,
+      maxProducts,
+      maxSearchRequests,
+      maxProductLookups,
+      scope: options?.cacheScope,
+    });
+    const cacheKey = buildSerpApiPreviewCacheKey(fingerprint);
+    const lockKey = `serpapi:preview:${SERPAPI_PREVIEW_CACHE_VERSION}:${fingerprint}`;
+
+    const initialCached = await this.previewCache.get<SerpApiDiscoveryPreviewResponse>(cacheKey);
+    if (initialCached) {
+      return this.formatCacheHitResponse(initialCached, ttlSeconds);
+    }
+
+    const lockTtlSeconds = this.getResolvedLockTtlSeconds();
+    const lockWaitMs = this.getResolvedLockWaitMs();
+    let lock = await this.lockManager.acquireLock(lockKey, lockTtlSeconds);
+
+    if (!lock.acquired && lockWaitMs > 0) {
+      const deadline = Date.now() + lockWaitMs;
+      while (!lock.acquired && Date.now() < deadline) {
+        const remainingMs = deadline - Date.now();
+        await this.sleep(Math.min(this.previewLockPollMs, Math.max(10, remainingMs)));
+
+        const waitCached = await this.previewCache.get<SerpApiDiscoveryPreviewResponse>(cacheKey);
+        if (waitCached) {
+          return this.formatCacheHitResponse(waitCached, ttlSeconds);
+        }
+
+        lock = await this.lockManager.acquireLock(lockKey, lockTtlSeconds);
+      }
+    }
+
+    if (!lock.acquired || !lock.token) {
+      throw AppError.conflict(
+        'An identical SerpAPI discovery preview is already in progress; please retry shortly'
+      );
+    }
+
+    let renewTimer: ReturnType<typeof setInterval> | null = null;
+    const clearRenewTimer = () => {
+      if (renewTimer !== null) {
+        clearInterval(renewTimer);
+        renewTimer = null;
+      }
+    };
+
+    try {
+      const postLockCached = await this.previewCache.get<SerpApiDiscoveryPreviewResponse>(cacheKey);
+      if (postLockCached) {
+        return this.formatCacheHitResponse(postLockCached, ttlSeconds);
+      }
+
+      // Reserve worst-case upstream HTTP calls atomically against global UTC daily & monthly budgets
+      const reservedCalls = maxSearchRequests + maxProductLookups;
+      const reservation = await this.globalBudget.reserveBudget(reservedCalls, {
+        timeoutMs: this.client.getResolvedTimeoutMs(),
+      });
+      let actualOutgoingCalls = 0;
+
+      const lockAbortController = new AbortController();
+      let executionAborted = false;
+      let abortError: AppError | null = null;
+      let renewalInFlight = false;
+
+      const markAborted = (error: AppError) => {
+        if (executionAborted) return;
+        executionAborted = true;
+        abortError = error;
+        clearRenewTimer();
+        lockAbortController.abort(error);
+      };
+
+      const assertLockHeld = () => {
+        if (executionAborted || lockAbortController.signal.aborted || options?.signal?.aborted) {
+          throw (
+            abortError ??
+            AppError.conflict('SerpAPI preview lock ownership was lost; operation aborted')
+          );
+        }
+      };
+
+      const onExternalAbort = () => {
+        const reason = options?.signal?.reason;
+        const cancelErr =
+          reason instanceof AppError
+            ? reason
+            : new AppError('SerpAPI discovery preview request was cancelled', 499);
+        markAborted(cancelErr);
+      };
+
+      if (options?.signal) {
+        if (options.signal.aborted) {
+          onExternalAbort();
+        } else {
+          options.signal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+      }
+
+      const renewIntervalMs = this.getResolvedLockRenewIntervalMs(lockTtlSeconds);
+      renewTimer = setInterval(() => {
+        if (executionAborted || renewalInFlight) return;
+        renewalInFlight = true;
+        Promise.resolve(this.lockManager.renewLock(lockKey, lock.token!, lockTtlSeconds))
+          .then((renewed) => {
+            if (!renewed) {
+              logger.warn(
+                { provider: 'serpapi', action: 'renewPreviewLock', query },
+                'SerpAPI preview distributed lock renewal returned false; aborting upstream work'
+              );
+              markAborted(
+                AppError.conflict(
+                  'SerpAPI preview lock expired or ownership was lost during execution; upstream calls aborted'
+                )
+              );
+            }
+          })
+          .catch((err: any) => {
+            logger.warn(
+              { provider: 'serpapi', action: 'renewPreviewLock', errorMessage: err?.message },
+              'SerpAPI preview distributed lock renewal failed; aborting upstream work'
+            );
+            markAborted(
+              AppError.conflict(
+                'SerpAPI preview lock renewal failed during execution; upstream calls aborted'
+              )
+            );
+          })
+          .finally(() => {
+            renewalInFlight = false;
+          });
+      }, renewIntervalMs);
+      if (typeof renewTimer.unref === 'function') {
+        renewTimer.unref();
+      }
+
+      try {
+        assertLockHeld();
+        const freshResponse = await this.executePreviewPipeline({
+          query,
+          activeCategory,
+          merchantBySlug,
+          allowedMerchantSlugs,
+          gl,
+          hl,
+          location,
+          currencyFilter,
+          minPrice,
+          maxPrice,
+          minRating,
+          maxProducts,
+          maxSearchRequests,
+          maxProductLookups,
+          pageToken: request.pageToken,
+          start: request.start,
+          num: request.num,
+          ttlSeconds,
+          signal: lockAbortController.signal,
+          assertLockHeld,
+          onBeforeHttpRequest: () => {
+            assertLockHeld();
+            if (actualOutgoingCalls >= reservation.reservedCalls) {
+              throw new AppError(
+                'SerpAPI reserved call budget exhausted mid-run; blocking additional upstream calls',
+                429
+              );
+            }
+            actualOutgoingCalls += 1;
+          },
+        });
+
+        assertLockHeld();
+        await this.previewCache.set(cacheKey, freshResponse);
+        return freshResponse;
+      } finally {
+        clearRenewTimer();
+        if (options?.signal) {
+          options.signal.removeEventListener('abort', onExternalAbort);
+        }
+        try {
+          await this.globalBudget.settleBudget(reservation, actualOutgoingCalls);
+        } catch (settleErr: any) {
+          logger.warn(
+            { provider: 'serpapi', action: 'settleGlobalBudget', errorMessage: settleErr?.message },
+            'Unexpected error during SerpAPI global budget settlement; conservative deduction retained'
+          );
+        }
+      }
+    } finally {
+      clearRenewTimer();
+      await this.lockManager.releaseLock(lockKey, lock.token);
+    }
+  }
+
+  private async executePreviewPipeline(params: {
+    query: string;
+    activeCategory: { id: string; name: string; slug: string };
+    merchantBySlug: Map<string, { id: string; slug: string; name: string }>;
+    allowedMerchantSlugs: Set<string> | null;
+    gl: string;
+    hl: string;
+    location: string | null;
+    currencyFilter: string | null;
+    minPrice: number | null;
+    maxPrice: number | null;
+    minRating: number | null;
+    maxProducts: number;
+    maxSearchRequests: number;
+    maxProductLookups: number;
+    pageToken?: string;
+    start?: number;
+    num?: number;
+    ttlSeconds: number;
+    signal?: AbortSignal;
+    assertLockHeld?: () => void;
+    onBeforeHttpRequest?: () => void;
+  }): Promise<SerpApiDiscoveryPreviewResponse> {
+    const {
+      query,
+      activeCategory,
+      merchantBySlug,
+      allowedMerchantSlugs,
+      gl,
+      hl,
+      location,
+      currencyFilter,
+      minPrice,
+      maxPrice,
+      minRating,
+      maxProducts,
+      maxSearchRequests,
+      maxProductLookups,
+      pageToken,
+      start,
+      num,
+      ttlSeconds,
+      signal,
+      assertLockHeld,
+      onBeforeHttpRequest,
+    } = params;
+
     // 1. Bounded Google Shopping Search Loop
     const searchExecution = await this.executeBoundedSearch({
       query,
       gl,
       hl,
-      num: request.num,
-      start: request.start,
-      pageToken: request.pageToken,
+      location,
+      num,
+      start,
+      pageToken,
       minPrice: minPrice ?? undefined,
       maxPrice: maxPrice ?? undefined,
       maxSearchRequests,
+      signal,
+      assertLockHeld,
+      onBeforeHttpRequest,
     });
 
     // 2. Pre-resolution Filtering (prevents spending follow-up lookup quota on excluded items)
@@ -797,12 +1174,16 @@ export class SerpApiDiscoveryService {
     const excludedBeforeResolutionCount = excludedItems.length;
 
     // 3. Multi-Seller URL Resolution with per-run lookup cap & 429 short-circuiting
+    assertLockHeld?.();
     const resolutionBatch: SerpApiBatchUrlResolutionResult =
       await this.urlResolver.resolveProductUrls(itemsEligibleForResolution, {
         gl,
         hl,
         maxProductLookups,
         stopOnRateLimit: true,
+        signal,
+        onBeforeHttpRequest,
+        assertExecutionAllowed: assertLockHeld,
       });
 
     // 4. Filter resolved seller candidates + enrich read-only Offer duplicate & DiscoveredProduct hints
@@ -1015,6 +1396,7 @@ export class SerpApiDiscoveryService {
       filtersApplied: {
         gl,
         hl,
+        location,
         currency: currencyFilter,
         minPrice,
         maxPrice,
@@ -1033,6 +1415,14 @@ export class SerpApiDiscoveryService {
         rateLimited:
           searchExecution.rateLimited || resolutionBatch.summary.rateLimited,
         paginationStoppedReason: searchExecution.paginationStoppedReason,
+        nextPageToken: searchExecution.nextPageToken,
+      },
+      cache: {
+        hit: false,
+        keyVersion: SERPAPI_PREVIEW_CACHE_VERSION,
+        ttlSeconds,
+        cachedAt: new Date().toISOString(),
+        ageSeconds: 0,
       },
       summary: {
         rawSearchResultsCount: searchExecution.rawResultsCount,
@@ -1127,12 +1517,16 @@ export class SerpApiDiscoveryService {
     query: string;
     gl: string;
     hl: string;
+    location: string | null;
     num?: number;
     start?: number;
     pageToken?: string;
     minPrice?: number;
     maxPrice?: number;
     maxSearchRequests: number;
+    signal?: AbortSignal;
+    assertLockHeld?: () => void;
+    onBeforeHttpRequest?: () => void;
   }) {
     let searchRequestsIssued = 0;
     let skippedMalformedCount = 0;
@@ -1141,24 +1535,34 @@ export class SerpApiDiscoveryService {
     let currentPageToken = params.pageToken;
     let currentStart = params.start;
     let rateLimited = false;
+    let nextPageToken: string | null = null;
     let paginationStoppedReason: SerpApiDiscoveryPreviewResponse['budget']['paginationStoppedReason'] =
       'completed';
 
     while (searchRequestsIssued < params.maxSearchRequests) {
+      params.assertLockHeld?.();
       let rawResponse;
       try {
-        rawResponse = await this.client.searchGoogleShopping({
-          q: params.query,
-          gl: params.gl,
-          hl: params.hl,
-          num: params.num,
-          start: currentStart,
-          pageToken: currentPageToken,
-        });
+        rawResponse = await this.client.searchGoogleShopping(
+          {
+            q: params.query,
+            gl: params.gl,
+            hl: params.hl,
+            location: params.location ?? undefined,
+            num: params.num,
+            start: currentStart,
+            pageToken: currentPageToken,
+          },
+          {
+            signal: params.signal,
+            onBeforeHttpRequest: params.onBeforeHttpRequest,
+          }
+        );
       } catch (err: any) {
         if (searchRequestsIssued > 0 && err instanceof AppError && err.statusCode === 429) {
           rateLimited = true;
           paginationStoppedReason = 'rate_limited';
+          nextPageToken = null;
           break;
         }
         throw err;
@@ -1172,20 +1576,24 @@ export class SerpApiDiscoveryService {
 
       if (normalized.items.length === 0) {
         paginationStoppedReason = 'empty_results';
+        nextPageToken = null;
         break;
       }
 
-      if (!normalized.searchMetadata.nextPageToken) {
+      const candidateNextToken = cleanSerpApiString(normalized.searchMetadata.nextPageToken);
+      if (!candidateNextToken) {
         paginationStoppedReason = 'no_next_page';
+        nextPageToken = null;
         break;
       }
 
       if (searchRequestsIssued >= params.maxSearchRequests) {
         paginationStoppedReason = 'search_budget_exhausted';
+        nextPageToken = candidateNextToken;
         break;
       }
 
-      currentPageToken = normalized.searchMetadata.nextPageToken;
+      currentPageToken = candidateNextToken;
       currentStart = undefined;
     }
 
@@ -1196,6 +1604,7 @@ export class SerpApiDiscoveryService {
       items: allItems,
       rateLimited,
       paginationStoppedReason,
+      nextPageToken,
     };
   }
 
@@ -1223,7 +1632,11 @@ export class SerpApiDiscoveryService {
       }
     }
 
-    if (filters.currencyFilter) {
+    if (item.currency !== null && !SUPPORTED_SERPAPI_CURRENCIES.has(item.currency.toUpperCase())) {
+      reasons.push(
+        `Unsupported currency "${item.currency}": Asli Cart currently supports INR only (no silent currency conversion)`
+      );
+    } else if (filters.currencyFilter) {
       if (item.currency === null) {
         reasons.push(`Missing currency required for currency (${filters.currencyFilter}) filter`);
       } else if (item.currency.toUpperCase() !== filters.currencyFilter) {
@@ -1304,6 +1717,13 @@ export class SerpApiDiscoveryService {
 
     if (filters.maxPrice !== null && candidate.price > filters.maxPrice) {
       return `Seller price ${candidate.price} exceeds maxPrice (${filters.maxPrice})`;
+    }
+
+    if (
+      candidate.currency !== null &&
+      !SUPPORTED_SERPAPI_CURRENCIES.has(candidate.currency.toUpperCase())
+    ) {
+      return `Unsupported seller currency "${candidate.currency}": Asli Cart currently supports INR only (no silent currency conversion)`;
     }
 
     if (filters.currencyFilter) {
@@ -1728,6 +2148,23 @@ export class SerpApiDiscoveryService {
     const prices = builder.offers.map((o) => o.sellingPrice);
     const merchantSlugs = Array.from(new Set(builder.offers.map((o) => o.merchantSlug)));
 
+    const mainImage =
+      builder.primaryItem.hasValidImageUrl && builder.primaryItem.imageUrl
+        ? builder.primaryItem.imageUrl
+        : null;
+    const hasValidMainImage = mainImage !== null;
+    const imageValidationReason = hasValidMainImage
+      ? null
+      : builder.primaryItem.validationIssues.includes('invalid_image_url')
+        ? 'Product image URL failed strict HTTPS / placeholder validation'
+        : 'Product image URL is missing';
+
+    if (!hasValidMainImage && !matchedCatalogProduct) {
+      matchReasons.add(
+        `Missing valid HTTPS product image (${imageValidationReason}; required before importing a new Product)`
+      );
+    }
+
     return {
       groupKey: builder.groupKey,
       proposedProduct: {
@@ -1735,7 +2172,9 @@ export class SerpApiDiscoveryService {
         slug,
         brand: finalAttributes.brand,
         categoryId: category.id,
-        mainImage: builder.primaryItem.hasValidImageUrl ? builder.primaryItem.imageUrl : null,
+        mainImage,
+        hasValidMainImage,
+        imageValidationReason,
         extractedAttributes: finalAttributes,
         googleProductIds: Array.from(builder.googleProductIds),
       },

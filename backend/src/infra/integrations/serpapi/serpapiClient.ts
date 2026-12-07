@@ -148,6 +148,14 @@ export interface SerpApiClientOptions {
   timeoutMs?: number;
 }
 
+export interface SerpApiRequestExecutionOptions {
+  signal?: AbortSignal;
+  onBeforeHttpRequest?: () => void;
+}
+
+export const SERPAPI_MIN_TIMEOUT_MS = 500;
+export const SERPAPI_MAX_TIMEOUT_MS = 60000;
+
 export class SerpApiClient {
   private readonly explicitEnabled?: boolean;
   private readonly explicitApiKey?: string;
@@ -175,17 +183,22 @@ export class SerpApiClient {
     return trimmed && trimmed.length > 0 ? trimmed : undefined;
   }
 
-  private getResolvedTimeoutMs(): number {
-    if (this.explicitTimeoutMs !== undefined) {
-      return this.explicitTimeoutMs;
-    }
-    if (process.env.SERPAPI_TIMEOUT_MS !== undefined) {
+  public getResolvedTimeoutMs(): number {
+    let rawCandidate: number = env.SERPAPI_TIMEOUT_MS;
+
+    if (this.explicitTimeoutMs !== undefined && Number.isFinite(this.explicitTimeoutMs)) {
+      rawCandidate = this.explicitTimeoutMs;
+    } else if (process.env.SERPAPI_TIMEOUT_MS !== undefined) {
       const parsed = Number(process.env.SERPAPI_TIMEOUT_MS);
-      if (Number.isFinite(parsed) && parsed >= 500) {
-        return parsed;
+      if (Number.isFinite(parsed)) {
+        rawCandidate = parsed;
       }
     }
-    return env.SERPAPI_TIMEOUT_MS;
+
+    return Math.min(
+      SERPAPI_MAX_TIMEOUT_MS,
+      Math.max(SERPAPI_MIN_TIMEOUT_MS, Math.trunc(rawCandidate))
+    );
   }
 
   public isEnabled(): boolean {
@@ -216,7 +229,8 @@ export class SerpApiClient {
    * Requires both explicit enablement (`SERPAPI_ENABLED=true`) and `SERPAPI_API_KEY`.
    */
   public async searchGoogleShopping(
-    params: SerpApiGoogleShoppingSearchParams
+    params: SerpApiGoogleShoppingSearchParams,
+    executionOptions?: SerpApiRequestExecutionOptions
   ): Promise<SerpApiRawGoogleShoppingResponse> {
     const query = params.q?.trim();
     if (!query) {
@@ -256,7 +270,8 @@ export class SerpApiClient {
 
     return this.executeSearchJsonRequest<SerpApiRawGoogleShoppingResponse>(
       searchParams,
-      'google_shopping'
+      'google_shopping',
+      executionOptions
     );
   }
 
@@ -265,7 +280,8 @@ export class SerpApiClient {
    * documented Google Product API (`engine=google_product`).
    */
   public async getGoogleProduct(
-    params: SerpApiGoogleProductParams
+    params: SerpApiGoogleProductParams,
+    executionOptions?: SerpApiRequestExecutionOptions
   ): Promise<SerpApiRawGoogleProductResponse> {
     const productId = params.productId?.trim();
     if (!productId) {
@@ -285,7 +301,8 @@ export class SerpApiClient {
 
     return this.executeSearchJsonRequest<SerpApiRawGoogleProductResponse>(
       searchParams,
-      'google_product'
+      'google_product',
+      executionOptions
     );
   }
 
@@ -294,7 +311,8 @@ export class SerpApiClient {
    * documented Google Immersive Product API (`engine=google_immersive_product`).
    */
   public async getGoogleImmersiveProduct(
-    params: SerpApiGoogleImmersiveProductParams
+    params: SerpApiGoogleImmersiveProductParams,
+    executionOptions?: SerpApiRequestExecutionOptions
   ): Promise<SerpApiRawGoogleImmersiveProductResponse> {
     const pageToken = params.pageToken?.trim();
     if (!pageToken) {
@@ -314,13 +332,15 @@ export class SerpApiClient {
 
     return this.executeSearchJsonRequest<SerpApiRawGoogleImmersiveProductResponse>(
       searchParams,
-      'google_immersive_product'
+      'google_immersive_product',
+      executionOptions
     );
   }
 
   private async executeSearchJsonRequest<T extends { search_metadata?: { status?: string }; error?: string }>(
     searchParams: URLSearchParams,
-    engineLabel: string
+    engineLabel: string,
+    executionOptions?: SerpApiRequestExecutionOptions
   ): Promise<T> {
     if (!this.isEnabled()) {
       throw AppError.serviceUnavailable(
@@ -335,19 +355,33 @@ export class SerpApiClient {
       );
     }
 
+    if (executionOptions?.signal?.aborted) {
+      const reason = executionOptions.signal.reason;
+      if (reason instanceof AppError) {
+        throw reason;
+      }
+      throw AppError.conflict('SerpAPI request aborted before dispatch');
+    }
+
     searchParams.set('api_key', apiKey);
 
     const url = `${this.baseUrl}/search.json?${searchParams.toString()}`;
     const timeoutMs = this.getResolvedTimeoutMs();
+    const timeoutSignal = AbortSignal.timeout(timeoutMs);
+    const combinedSignal =
+      executionOptions?.signal && typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([timeoutSignal, executionOptions.signal])
+        : executionOptions?.signal ?? timeoutSignal;
     const startTime = Date.now();
 
     try {
+      executionOptions?.onBeforeHttpRequest?.();
       const response = await fetch(url, {
         method: 'GET',
         headers: {
           Accept: 'application/json',
         },
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: combinedSignal,
       });
 
       const latencyMs = Date.now() - startTime;
@@ -443,6 +477,13 @@ export class SerpApiClient {
       }
 
       const latencyMs = Date.now() - startTime;
+      if (executionOptions?.signal?.aborted) {
+        const reason = executionOptions.signal.reason;
+        if (reason instanceof AppError) {
+          throw reason;
+        }
+        throw AppError.conflict('SerpAPI request aborted because execution lock was lost');
+      }
       if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
         logger.warn(
           {

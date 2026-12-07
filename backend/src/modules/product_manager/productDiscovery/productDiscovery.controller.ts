@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { productDiscoveryService } from './productDiscovery.service.js';
 import { serpApiDiscoveryService } from '../../../services/serpapiDiscovery.service.js';
 import { ResponseFormatter } from '../../../utils/apiResponse.js';
+import { AppError } from '../../../utils/appError.js';
 
 export class ProductDiscoveryController {
   async searchDiscovered(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -45,15 +46,39 @@ export class ProductDiscoveryController {
   }
 
   async previewSerpApiDiscovery(req: Request, res: Response, next: NextFunction): Promise<void> {
+    const abortController = new AbortController();
+    const onResponseClose = () => {
+      if (!res.writableFinished) {
+        abortController.abort(
+          new AppError('Client closed connection before SerpAPI preview completed', 499)
+        );
+      }
+    };
+
+    if (typeof res.on === 'function') {
+      res.on('close', onResponseClose);
+    }
+
     try {
-      const preview = await serpApiDiscoveryService.previewDiscovery(req.body);
-      ResponseFormatter.success(
-        res,
-        'SerpAPI discovery preview generated successfully (read-only dry run)',
-        preview
-      );
+      const preview = await serpApiDiscoveryService.previewDiscovery(req.body, {
+        cacheScope: req.user?.roleName || 'staff',
+        signal: abortController.signal,
+      });
+      if (!res.writableEnded && !abortController.signal.aborted) {
+        ResponseFormatter.success(
+          res,
+          'SerpAPI discovery preview generated successfully (read-only dry run)',
+          preview
+        );
+      }
     } catch (err) {
-      next(err);
+      if (!abortController.signal.aborted) {
+        next(err);
+      }
+    } finally {
+      if (typeof res.off === 'function') {
+        res.off('close', onResponseClose);
+      }
     }
   }
 }

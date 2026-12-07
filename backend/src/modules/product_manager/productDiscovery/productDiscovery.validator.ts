@@ -45,11 +45,13 @@ export const serpapiDiscoveryPreviewSchema = z
       .regex(/^[a-zA-Z]{2}(?:-[a-zA-Z]{2})?$/, 'hl must be a valid language code')
       .optional()
       .default('en'),
+    location: z.string().trim().min(1, 'location cannot be empty').max(120).optional(),
     currency: z
       .string()
       .trim()
       .regex(/^[a-zA-Z]{3}$/, 'currency must be a 3-letter code')
       .transform((val) => val.toUpperCase())
+      .refine((val) => val === 'INR', 'Unsupported currency: Asli Cart currently supports INR only')
       .optional(),
     allowedMerchants: z.array(z.string().trim().min(1)).max(20).optional(),
     minRating: optionalNumericField(z.number().min(0).max(5)),

@@ -97,7 +97,7 @@ jobs:
         env:
           TEST_REDIS_URL: redis://localhost:6379
           REDIS_URL: redis://localhost:6379
-        run: npx vitest run --config vitest.integration.config.ts tests/integration/distributedLock.redis.integration.test.ts --reporter=verbose
+        run: npx vitest run --config vitest.integration.config.ts tests/integration/distributedLock.redis.integration.test.ts tests/integration/serpapiBudget.redis.integration.test.ts --reporter=verbose
 
       - name: Run TypeScript typecheck
         run: npx tsc --noEmit

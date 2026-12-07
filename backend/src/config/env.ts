@@ -50,6 +50,60 @@ const envSchema = z.object({
     .default('10')
     .transform((val) => parseInt(val, 10))
     .pipe(z.number().int().min(0).max(25)),
+  SERPAPI_PREVIEW_RATE_LIMIT_MAX: z
+    .string()
+    .optional()
+    .default('20')
+    .transform((val) => parseInt(val, 10))
+    .pipe(z.number().int().min(1).max(100)),
+  SERPAPI_PREVIEW_RATE_LIMIT_WINDOW_MS: z
+    .string()
+    .optional()
+    .default('900000')
+    .transform((val) => parseInt(val, 10))
+    .pipe(z.number().int().min(1000).max(86400000)),
+  SERPAPI_PREVIEW_CACHE_TTL_SECONDS: z
+    .string()
+    .optional()
+    .default('300')
+    .transform((val) => parseInt(val, 10))
+    .pipe(z.number().int().min(0).max(3600)),
+  SERPAPI_PREVIEW_LOCK_TTL_SECONDS: z
+    .string()
+    .optional()
+    .default('30')
+    .transform((val) => parseInt(val, 10))
+    .pipe(z.number().int().min(5).max(120)),
+  SERPAPI_PREVIEW_LOCK_WAIT_MS: z
+    .string()
+    .optional()
+    .default('1500')
+    .transform((val) => parseInt(val, 10))
+    .pipe(z.number().int().min(0).max(5000)),
+  SERPAPI_PREVIEW_CACHE_MAX_MEMORY_ENTRIES: z
+    .string()
+    .optional()
+    .default('100')
+    .transform((val) => parseInt(val, 10))
+    .pipe(z.number().int().min(1).max(1000)),
+  SERPAPI_DAILY_GLOBAL_CALL_BUDGET: z
+    .string()
+    .optional()
+    .default('250')
+    .transform((val) => parseInt(val, 10))
+    .pipe(z.number().int().min(0).max(100000)),
+  SERPAPI_MONTHLY_GLOBAL_CALL_BUDGET: z
+    .string()
+    .optional()
+    .default('2000')
+    .transform((val) => parseInt(val, 10))
+    .pipe(z.number().int().min(0).max(1000000)),
+  SERPAPI_BUDGET_RESERVATION_TTL_SECONDS: z
+    .string()
+    .optional()
+    .default('2100')
+    .transform((val) => parseInt(val, 10))
+    .pipe(z.number().int().min(60).max(86400)),
 });
 
 const parseEnv = () => {

@@ -2,6 +2,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../src/app.js';
 import { env } from '../src/config/env.js';
+import { serpApiGlobalBudget } from '../src/infra/cache/serpapiBudget.js';
+import { serpApiPreviewCache } from '../src/infra/cache/serpapiPreviewCache.js';
+import { resetSerpApiPreviewRateLimiterMemory } from '../src/middlewares/serpapiRateLimiter.js';
 import { cuelinksLinkConversionService } from '../src/services/cuelinksLinkConversion.service.js';
 import { JwtUtil } from '../src/utils/jwt.js';
 import { PasswordUtil } from '../src/utils/password.js';
@@ -47,6 +50,9 @@ describe('Phase 3.2A — SerpAPI Discovery Service & Dry-Run Preview API', () =>
   const TEST_SECRET_KEY = 'serpapi-secret-test-key-xyz-999';
 
   beforeEach(async () => {
+    resetSerpApiPreviewRateLimiterMemory();
+    serpApiPreviewCache.clearMemory();
+    serpApiGlobalBudget.clearMemory();
     const testEnv = await setupTestEnvironment();
     store = testEnv.store;
     pmToken = testEnv.productManagerToken;

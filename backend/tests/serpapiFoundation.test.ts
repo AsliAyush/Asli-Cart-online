@@ -360,4 +360,30 @@ describe('Phase 3.1 SerpAPI Foundation — Isolated Client & Normalizer (Mocked 
     ]);
     expect(allLoggedText).not.toContain(SECRET_TEST_KEY);
   });
+
+  it('clamps getResolvedTimeoutMs() cleanly to [500, 60000] ms across constructor, env, and invalid inputs', () => {
+    delete process.env.SERPAPI_TIMEOUT_MS;
+    const defaultClient = new SerpApiClient({ enabled: true, apiKey: SECRET_TEST_KEY });
+    expect(defaultClient.getResolvedTimeoutMs()).toBe(10000);
+
+    // Constructor clamping
+    expect(new SerpApiClient({ timeoutMs: 100 }).getResolvedTimeoutMs()).toBe(500);
+    expect(new SerpApiClient({ timeoutMs: 0 }).getResolvedTimeoutMs()).toBe(500);
+    expect(new SerpApiClient({ timeoutMs: -250 }).getResolvedTimeoutMs()).toBe(500);
+    expect(new SerpApiClient({ timeoutMs: 12500 }).getResolvedTimeoutMs()).toBe(12500);
+    expect(new SerpApiClient({ timeoutMs: 120000 }).getResolvedTimeoutMs()).toBe(60000);
+
+    // Environment override clamping
+    process.env.SERPAPI_TIMEOUT_MS = '120';
+    expect(new SerpApiClient().getResolvedTimeoutMs()).toBe(500);
+
+    process.env.SERPAPI_TIMEOUT_MS = '25000';
+    expect(new SerpApiClient().getResolvedTimeoutMs()).toBe(25000);
+
+    process.env.SERPAPI_TIMEOUT_MS = '999999';
+    expect(new SerpApiClient().getResolvedTimeoutMs()).toBe(60000);
+
+    process.env.SERPAPI_TIMEOUT_MS = 'not-a-number';
+    expect(new SerpApiClient().getResolvedTimeoutMs()).toBe(10000);
+  });
 });

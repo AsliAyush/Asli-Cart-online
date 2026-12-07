@@ -329,6 +329,9 @@ export class SerpApiUrlResolver {
       hl?: string;
       maxProductLookups?: number;
       stopOnRateLimit?: boolean;
+      signal?: AbortSignal;
+      onBeforeHttpRequest?: () => void;
+      assertExecutionAllowed?: () => void;
     }
   ): Promise<SerpApiBatchUrlResolutionResult> {
     const lookupCache = new Map<string, Promise<FollowUpLookupResult>>();
@@ -342,6 +345,7 @@ export class SerpApiUrlResolver {
 
     const results: SerpApiProductUrlResolution[] = [];
     for (const item of items) {
+      options?.assertExecutionAllowed?.();
       const resolved = await this.resolveSingleProduct(
         item,
         options,
@@ -422,11 +426,18 @@ export class SerpApiUrlResolver {
 
   public async resolveSingleProduct(
     item: NormalizedSerpApiProduct,
-    options?: { gl?: string; hl?: string },
+    options?: {
+      gl?: string;
+      hl?: string;
+      signal?: AbortSignal;
+      onBeforeHttpRequest?: () => void;
+      assertExecutionAllowed?: () => void;
+    },
     lookupCache: Map<string, Promise<FollowUpLookupResult>> = new Map(),
     seenLookupKeys: Set<string> = new Set(),
     budgetState?: FollowUpLookupBudgetState
   ): Promise<SerpApiProductUrlResolution> {
+    options?.assertExecutionAllowed?.();
     const primaryRawUrl = item.productUrl ?? item.sourceMetadata.rawProductUrl;
     const initialUrl = primaryRawUrl ?? item.sourceMetadata.productLink;
     const initialClassification = classifySerpApiUrl(initialUrl, item.merchantName);
@@ -603,6 +614,8 @@ export class SerpApiUrlResolver {
         };
       }
 
+      options?.assertExecutionAllowed?.();
+
       if (budgetState) {
         budgetState.lookupsIssued += 1;
       }
@@ -612,6 +625,8 @@ export class SerpApiUrlResolver {
         googleProductId,
         gl: options?.gl,
         hl: options?.hl,
+        signal: options?.signal,
+        onBeforeHttpRequest: options?.onBeforeHttpRequest,
       });
       lookupCache.set(cacheKey, lookupPromise);
     } else {
@@ -657,15 +672,31 @@ export class SerpApiUrlResolver {
     googleProductId: string | null;
     gl?: string;
     hl?: string;
+    signal?: AbortSignal;
+    onBeforeHttpRequest?: () => void;
   }): Promise<FollowUpLookupResult> {
+    if (params.signal?.aborted) {
+      const reason = params.signal.reason;
+      if (reason instanceof AppError) {
+        throw reason;
+      }
+      throw AppError.conflict('SerpAPI follow-up lookup aborted because execution lock was lost');
+    }
+
     if (params.immersiveToken) {
       try {
-        const res = await this.client.getGoogleImmersiveProduct({
-          pageToken: params.immersiveToken,
-          gl: params.gl,
-          hl: params.hl,
-          moreStores: true,
-        });
+        const res = await this.client.getGoogleImmersiveProduct(
+          {
+            pageToken: params.immersiveToken,
+            gl: params.gl,
+            hl: params.hl,
+            moreStores: true,
+          },
+          {
+            signal: params.signal,
+            onBeforeHttpRequest: params.onBeforeHttpRequest,
+          }
+        );
         const stores = Array.isArray(res.product_results?.stores)
           ? res.product_results!.stores
           : [];
@@ -676,6 +707,9 @@ export class SerpApiUrlResolver {
           errorMessage: null,
         };
       } catch (err: any) {
+        if (params.signal?.aborted) {
+          throw err;
+        }
         const statusCode = err instanceof AppError ? err.statusCode : 502;
         const safeMsg = this.client.sanitizeString(err?.message || 'Immersive product lookup error');
         logger.warn(
@@ -692,12 +726,18 @@ export class SerpApiUrlResolver {
     }
 
     try {
-      const res = await this.client.getGoogleProduct({
-        productId: params.googleProductId!,
-        gl: params.gl,
-        hl: params.hl,
-        offers: true,
-      });
+      const res = await this.client.getGoogleProduct(
+        {
+          productId: params.googleProductId!,
+          gl: params.gl,
+          hl: params.hl,
+          offers: true,
+        },
+        {
+          signal: params.signal,
+          onBeforeHttpRequest: params.onBeforeHttpRequest,
+        }
+      );
       const onlineSellers = Array.isArray(res.sellers_results?.online_sellers)
         ? res.sellers_results!.online_sellers
         : [];
@@ -708,6 +748,9 @@ export class SerpApiUrlResolver {
         errorMessage: null,
       };
     } catch (err: any) {
+      if (params.signal?.aborted) {
+        throw err;
+      }
       const statusCode = err instanceof AppError ? err.statusCode : 502;
       const safeMsg = this.client.sanitizeString(err?.message || 'Google Product lookup error');
       logger.warn(

@@ -9,6 +9,7 @@ import {
   importProductSchema,
   serpapiDiscoveryPreviewSchema,
 } from './productDiscovery.validator.js';
+import { serpapiPreviewRateLimiter } from '../../../middlewares/serpapiRateLimiter.js';
 import { MODULES, PERMISSIONS } from '../../../constants/modules.js';
 
 const router = Router();
@@ -26,6 +27,7 @@ router.post(
   '/serpapi/preview',
   requirePermission(MODULES.PRODUCT_DISCOVERY, PERMISSIONS.VIEW),
   validateRequest({ body: serpapiDiscoveryPreviewSchema }),
+  serpapiPreviewRateLimiter,
   productDiscoveryController.previewSerpApiDiscovery
 );
 
