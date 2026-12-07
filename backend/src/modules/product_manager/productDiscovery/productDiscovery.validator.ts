@@ -1,4 +1,8 @@
 import { z } from 'zod';
+import {
+  httpsImageUrlSchema,
+  productSpecificationsSchema,
+} from '../product/product.validator.js';
 
 export const searchDiscoveryQuerySchema = z.object({
   keyword: z.string().optional(),
@@ -82,6 +86,125 @@ export const serpapiDiscoveryPreviewSchema = z
         code: z.ZodIssueCode.custom,
         message: 'minPrice cannot be greater than maxPrice',
         path: ['minPrice'],
+      });
+    }
+  });
+
+export const serpapiDiscoveryImportProductSchema = z.object({
+  name: z
+    .string()
+    .trim()
+    .min(2, 'Product name must be at least 2 characters')
+    .max(255, 'Product name cannot exceed 255 characters'),
+  slug: z.string().trim().min(1).max(255).optional(),
+  description: z.string().trim().max(10000, 'Description cannot exceed 10000 characters').optional(),
+  brand: z.preprocess(
+    (val) => (typeof val === 'string' && val.trim() === '' ? null : val),
+    z.string().trim().max(100).nullable().optional()
+  ),
+  categoryId: z.string().trim().min(1, 'Category ID is required').max(100),
+  mainImage: httpsImageUrlSchema,
+  additionalImages: z
+    .array(httpsImageUrlSchema)
+    .max(20, 'Cannot exceed 20 additional images')
+    .optional(),
+  specifications: productSpecificationsSchema.optional(),
+});
+
+export const serpapiDiscoveryImportOfferSchema = z.object({
+  merchantId: z.string().trim().min(1, 'Selected merchantId is required').max(100),
+  merchantSlug: z.string().trim().min(1).max(100).optional(),
+  title: z
+    .string()
+    .trim()
+    .min(3, 'Offer title must be at least 3 characters')
+    .max(255, 'Offer title cannot exceed 255 characters'),
+  resolvedUrl: z
+    .string()
+    .trim()
+    .url('Selected offer resolvedUrl must be a valid URL')
+    .max(2048, 'URL cannot exceed 2048 characters'),
+  sellingPrice: z.coerce
+    .number()
+    .positive('Selling price must be greater than zero')
+    .finite('Selling price must be finite'),
+  originalPrice: z.preprocess(
+    (val) => (val === undefined || val === '' ? undefined : val),
+    z.coerce.number().positive('Original price must be greater than zero').finite().nullable().optional()
+  ),
+  useSellingPriceAsOriginalPrice: z.boolean().optional().default(false),
+  currency: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z]{3}$/, 'currency must be a 3-letter code')
+    .transform((val) => val.toUpperCase())
+    .refine((val) => val === 'INR', 'Unsupported currency: Asli Cart currently supports INR only')
+    .optional()
+    .default('INR'),
+  couponCode: z.string().trim().max(50, 'Coupon code cannot exceed 50 characters').optional(),
+  availability: z.enum(['IN_STOCK', 'OUT_OF_STOCK', 'PRE_ORDER']).optional().default('IN_STOCK'),
+  googleProductId: z.string().trim().max(200).nullable().optional(),
+  immersiveProductToken: z.string().trim().max(500).nullable().optional(),
+  resolutionSource: z
+    .enum(['direct_search_result', 'google_product_api', 'google_immersive_product_api'])
+    .optional(),
+});
+
+export const serpapiDiscoveryImportSchema = z
+  .object({
+    mode: z.enum(['CREATE_NEW_PRODUCT', 'ATTACH_TO_EXISTING_PRODUCT']),
+    existingProductId: z.string().trim().min(1).max(100).optional(),
+    product: serpapiDiscoveryImportProductSchema.optional(),
+    selectedOffer: serpapiDiscoveryImportOfferSchema,
+  })
+  .superRefine((data, ctx) => {
+    if (data.mode === 'ATTACH_TO_EXISTING_PRODUCT') {
+      if (!data.existingProductId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'existingProductId is required when mode is ATTACH_TO_EXISTING_PRODUCT',
+          path: ['existingProductId'],
+        });
+      }
+      if (data.product !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'product payload cannot be provided when attaching to an existing product',
+          path: ['product'],
+        });
+      }
+    } else if (data.mode === 'CREATE_NEW_PRODUCT') {
+      if (!data.product) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'product payload is required when mode is CREATE_NEW_PRODUCT',
+          path: ['product'],
+        });
+      }
+      if (data.existingProductId !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'existingProductId cannot be provided when mode is CREATE_NEW_PRODUCT',
+          path: ['existingProductId'],
+        });
+      }
+    }
+
+    const { originalPrice, sellingPrice, useSellingPriceAsOriginalPrice } = data.selectedOffer;
+    if (originalPrice === undefined || originalPrice === null) {
+      if (!useSellingPriceAsOriginalPrice) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message:
+            'originalPrice is required when omitted upstream; supply originalPrice explicitly or set useSellingPriceAsOriginalPrice=true',
+          path: ['selectedOffer', 'originalPrice'],
+        });
+      }
+    } else if (sellingPrice > originalPrice) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Selling price cannot be greater than original price (cannot represent a discount)',
+        path: ['selectedOffer', 'sellingPrice'],
       });
     }
   });

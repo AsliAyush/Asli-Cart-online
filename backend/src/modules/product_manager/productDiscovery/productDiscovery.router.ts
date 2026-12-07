@@ -8,6 +8,7 @@ import {
   externalIdParamSchema,
   importProductSchema,
   serpapiDiscoveryPreviewSchema,
+  serpapiDiscoveryImportSchema,
 } from './productDiscovery.validator.js';
 import { serpapiPreviewRateLimiter } from '../../../middlewares/serpapiRateLimiter.js';
 import { MODULES, PERMISSIONS } from '../../../constants/modules.js';
@@ -29,6 +30,13 @@ router.post(
   validateRequest({ body: serpapiDiscoveryPreviewSchema }),
   serpapiPreviewRateLimiter,
   productDiscoveryController.previewSerpApiDiscovery
+);
+
+router.post(
+  '/serpapi/import',
+  requirePermission(MODULES.PRODUCT_DISCOVERY, PERMISSIONS.CREATE),
+  validateRequest({ body: serpapiDiscoveryImportSchema }),
+  productDiscoveryController.importSerpApiDiscovery
 );
 
 router.get(

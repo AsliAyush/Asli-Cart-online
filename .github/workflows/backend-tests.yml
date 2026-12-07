@@ -91,7 +91,7 @@ jobs:
       - name: Run isolated PostgreSQL integration tests
         env:
           TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/aslicart_test
-        run: npx vitest run --config vitest.integration.config.ts tests/integration/canonicalPersistence.postgres.integration.test.ts --reporter=verbose
+        run: npx vitest run --config vitest.integration.config.ts tests/integration/canonicalPersistence.postgres.integration.test.ts tests/integration/serpapiImport.postgres.integration.test.ts --reporter=verbose
 
       - name: Run isolated Redis integration tests
         env:

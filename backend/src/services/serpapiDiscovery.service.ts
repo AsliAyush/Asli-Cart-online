@@ -1,4 +1,8 @@
+import crypto from 'crypto';
+import { Prisma } from '@prisma/client';
 import { env } from '../config/env.js';
+import prisma from '../infra/database/prisma.js';
+import { MODULES } from '../constants/modules.js';
 import {
   SerpApiGlobalBudgetManager,
   serpApiGlobalBudget,
@@ -40,8 +44,12 @@ import {
   merchantRepository,
   type MerchantRepository,
 } from '../repositories/merchant.repository.js';
+import { auditLogRepository, type AuditLogRepository } from '../repositories/auditLog.repository.js';
 import { offerRepository, type OfferRepository } from '../repositories/offer.repository.js';
 import { productRepository, type ProductRepository } from '../repositories/product.repository.js';
+import { offerService, type OfferService } from './offer.service.js';
+import { productService, type ProductService } from './product.service.js';
+import { serpapiDiscoveryImportSchema } from '../modules/product_manager/productDiscovery/productDiscovery.validator.js';
 import { AppError } from '../utils/appError.js';
 import {
   isConfidentProductMatch,
@@ -49,7 +57,11 @@ import {
   resolveActiveCategory,
   resolveKnownMerchantSlug,
   slugifyProductTitle,
+  validateDiscoveryImageUrl,
+  validateDiscoveryMerchantUrl,
+  validateMerchantUrlOwnership,
 } from '../utils/discoveryValidation.js';
+import { extractMerchantCanonicalIdentity } from '../utils/merchantCanonicalIdentity.js';
 import { logger } from '../utils/logger.js';
 
 export const SERPAPI_DISCOVERY_LIMITS = {
@@ -357,6 +369,56 @@ export interface SerpApiDiscoveryPreviewResponse {
   excludedItems: SerpApiDiscoveryExcludedItem[];
 }
 
+export interface SerpApiDiscoveryImportRequest {
+  mode: 'CREATE_NEW_PRODUCT' | 'ATTACH_TO_EXISTING_PRODUCT';
+  existingProductId?: string;
+  product?: {
+    name: string;
+    slug?: string;
+    description?: string;
+    brand?: string | null;
+    categoryId: string;
+    mainImage: string;
+    additionalImages?: string[];
+    specifications?: Record<string, unknown>;
+  };
+  selectedOffer: {
+    merchantId: string;
+    merchantSlug?: string;
+    title: string;
+    resolvedUrl: string;
+    sellingPrice: number;
+    originalPrice?: number | null;
+    useSellingPriceAsOriginalPrice?: boolean;
+    currency?: string;
+    couponCode?: string;
+    availability?: 'IN_STOCK' | 'OUT_OF_STOCK' | 'PRE_ORDER';
+    googleProductId?: string | null;
+    immersiveProductToken?: string | null;
+    resolutionSource?: 'direct_search_result' | 'google_product_api' | 'google_immersive_product_api';
+  };
+}
+
+export interface SerpApiDiscoveryImportResult {
+  mode: 'CREATE_NEW_PRODUCT' | 'ATTACH_TO_EXISTING_PRODUCT';
+  createdNewProduct: boolean;
+  attachedToExistingProduct: boolean;
+  product: any;
+  offer: any;
+  canonicalIdentity: {
+    canonicalKey: string;
+    canonicalUrl: string;
+    extractedIdentifier: string | null;
+  };
+  affiliateConversion: {
+    conversionStatus: string;
+    isAffiliated: boolean;
+    affiliateUrl: string | null;
+    originalUrlPreserved: string;
+  };
+  message: string;
+}
+
 export interface SerpApiDiscoveryServiceDependencies {
   client?: SerpApiClient;
   urlResolver?: SerpApiUrlResolver;
@@ -365,6 +427,10 @@ export interface SerpApiDiscoveryServiceDependencies {
   productRepo?: ProductRepository;
   offerRepo?: OfferRepository;
   discoveredProductRepo?: DiscoveredProductRepository;
+  productSvc?: ProductService;
+  offerSvc?: OfferService;
+  auditRepo?: AuditLogRepository;
+  db?: typeof prisma;
   previewCache?: SerpApiPreviewCache;
   lockManager?: DistributedLockManager;
   globalBudget?: SerpApiGlobalBudgetManager;
@@ -698,12 +764,17 @@ export class SerpApiDiscoveryService {
   private readonly productRepo: ProductRepository;
   private readonly offerRepo: OfferRepository;
   private readonly discoveredProductRepo: DiscoveredProductRepository;
+  private readonly productSvc: ProductService;
+  private readonly offerSvc: OfferService;
+  private readonly auditRepo: AuditLogRepository;
+  private readonly db: typeof prisma;
   private readonly previewCache: SerpApiPreviewCache;
   private readonly lockManager: DistributedLockManager;
   private readonly globalBudget: SerpApiGlobalBudgetManager;
   private readonly explicitPreviewLockWaitMs?: number;
   private readonly previewLockPollMs: number;
   private readonly explicitPreviewLockRenewIntervalMs?: number;
+  private readonly IMPORT_LOCK_TTL_SECONDS = 60;
 
   constructor(deps?: SerpApiDiscoveryServiceDependencies) {
     this.client = deps?.client ?? serpApiClient;
@@ -713,6 +784,10 @@ export class SerpApiDiscoveryService {
     this.productRepo = deps?.productRepo ?? productRepository;
     this.offerRepo = deps?.offerRepo ?? offerRepository;
     this.discoveredProductRepo = deps?.discoveredProductRepo ?? discoveredProductRepository;
+    this.productSvc = deps?.productSvc ?? productService;
+    this.offerSvc = deps?.offerSvc ?? offerService;
+    this.auditRepo = deps?.auditRepo ?? auditLogRepository;
+    this.db = deps?.db ?? prisma;
     this.previewCache = deps?.previewCache ?? serpApiPreviewCache;
     this.lockManager = deps?.lockManager ?? distributedLock;
     this.globalBudget = deps?.globalBudget ?? serpApiGlobalBudget;
@@ -2197,6 +2272,328 @@ export class SerpApiDiscoveryService {
       },
       sourceItemsCount: builder.sourceItemsCount,
     };
+  }
+
+  private isUniqueConstraintError(err: unknown): boolean {
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+      return true;
+    }
+    return (
+      typeof err === 'object' &&
+      err !== null &&
+      'code' in err &&
+      (err as { code?: string }).code === 'P2002'
+    );
+  }
+
+  /**
+   * Phase 2B — Imports a single explicitly selected merchant offer from SerpAPI discovery into
+   * either an existing Product or a newly created DRAFT Product inside a single Prisma transaction.
+   *
+   * - Never guesses sellers or auto-publishes records (new Product and Offer start in DRAFT).
+   * - Reuses merchant canonical identity, distributed locks, and partial unique index duplicate guard.
+   * - Executes external Cuelinks conversion outside DB transactions and preserves originalUrl on failure.
+   */
+  public async importDiscovery(
+    rawRequest: SerpApiDiscoveryImportRequest,
+    actorId: string
+  ): Promise<SerpApiDiscoveryImportResult> {
+    if (!actorId || !actorId.trim()) {
+      throw AppError.unauthorized('Authenticated actor ID is required for SerpAPI import');
+    }
+
+    const parsed = serpapiDiscoveryImportSchema.safeParse(rawRequest);
+    if (!parsed.success) {
+      const firstIssue = parsed.error.issues[0];
+      throw AppError.badRequest(
+        `SerpAPI import validation failed: ${firstIssue?.message || 'Invalid import payload'}`
+      );
+    }
+
+    const input = parsed.data;
+    const { mode, existingProductId, product: newProductInput, selectedOffer } = input;
+
+    // 1. Verify selected Merchant explicitly exists & is active (never guess sellers)
+    const merchant = await this.merchantRepo.findById(selectedOffer.merchantId, this.db);
+    if (!merchant || !merchant.isActive) {
+      throw AppError.badRequest(
+        `Selected merchant "${selectedOffer.merchantId}" does not exist or is inactive`
+      );
+    }
+
+    if (
+      selectedOffer.merchantSlug &&
+      selectedOffer.merchantSlug.trim().toLowerCase() !== merchant.slug.toLowerCase()
+    ) {
+      throw AppError.badRequest(
+        `Selected merchantSlug "${selectedOffer.merchantSlug}" does not match merchant "${merchant.slug}"`
+      );
+    }
+
+    // 2. Validate direct merchant product URL & ownership & extract deterministic canonical identity
+    const urlValidation = validateDiscoveryMerchantUrl(selectedOffer.resolvedUrl);
+    if (!urlValidation.valid) {
+      throw AppError.badRequest(`SerpAPI import rejected: ${urlValidation.reason}`);
+    }
+
+    const ownershipValidation = validateMerchantUrlOwnership(urlValidation.url, merchant.slug);
+    if (!ownershipValidation.valid) {
+      throw AppError.badRequest(`SerpAPI import rejected: ${ownershipValidation.reason}`);
+    }
+
+    const canonicalIdentity = extractMerchantCanonicalIdentity(urlValidation.url, merchant.slug);
+    if (!canonicalIdentity.isConfirmedProductUrl || !canonicalIdentity.canonicalKey) {
+      throw AppError.badRequest(
+        `SerpAPI import rejected: ${canonicalIdentity.urlClassification === 'NON_PRODUCT_URL'
+          ? 'category, search, homepage, or promotional URLs cannot be imported as product offers'
+          : 'URL must resolve to a confirmed product page for the selected merchant'
+        }`
+      );
+    }
+
+    // 3. Resolve pricing explicitly (never silently mutate preview pricing without opt-in)
+    const effectiveOriginalPrice =
+      selectedOffer.originalPrice !== undefined && selectedOffer.originalPrice !== null
+        ? selectedOffer.originalPrice
+        : selectedOffer.useSellingPriceAsOriginalPrice
+          ? selectedOffer.sellingPrice
+          : null;
+
+    if (effectiveOriginalPrice === null || selectedOffer.sellingPrice > effectiveOriginalPrice) {
+      throw AppError.badRequest(
+        'Invalid offer pricing: originalPrice must be provided (>= sellingPrice) or useSellingPriceAsOriginalPrice=true'
+      );
+    }
+
+    // 4. Validate mode-specific target BEFORE acquiring lock or making Cuelinks HTTP requests
+    let preCheckedExistingProduct: any = null;
+    let normalizedProductTitle = '';
+    if (mode === 'ATTACH_TO_EXISTING_PRODUCT') {
+      preCheckedExistingProduct = await this.productRepo.findById(existingProductId!, this.db);
+      if (!preCheckedExistingProduct) {
+        throw AppError.notFound('Target existing product not found');
+      }
+      if (preCheckedExistingProduct.status === 'ARCHIVED') {
+        throw AppError.badRequest('Cannot attach a new offer to an ARCHIVED product');
+      }
+    } else {
+      const mainImgCheck = validateDiscoveryImageUrl(newProductInput!.mainImage);
+      if (!mainImgCheck.valid) {
+        throw AppError.badRequest(`SerpAPI import rejected: ${mainImgCheck.reason}`);
+      }
+      for (const extraImg of newProductInput!.additionalImages ?? []) {
+        const extraCheck = validateDiscoveryImageUrl(extraImg);
+        if (!extraCheck.valid) {
+          throw AppError.badRequest(`SerpAPI import rejected: ${extraCheck.reason}`);
+        }
+      }
+
+      const category = await this.categoryRepo.findById(newProductInput!.categoryId, this.db);
+      if (!category || !category.isActive) {
+        throw AppError.badRequest('Specified category does not exist or is inactive');
+      }
+
+      normalizedProductTitle = newProductInput!.name.trim().replace(/\s+/g, ' ');
+    }
+
+    // 5. Acquire distributed canonical lock to serialize concurrent imports for the same merchant offer
+    const canonicalHash = crypto
+      .createHash('sha256')
+      .update(canonicalIdentity.canonicalKey)
+      .digest('hex');
+    const lockKey = `offer:canonical:${merchant.id}:${canonicalHash}`;
+    const lockResult = await this.lockManager.acquireLock(lockKey, this.IMPORT_LOCK_TTL_SECONDS);
+
+    if (!lockResult.acquired || !lockResult.token) {
+      throw AppError.conflict(
+        'A concurrent import or catalog update for this merchant product URL is already in progress'
+      );
+    }
+
+    try {
+      // 6. Fast-fail canonical duplicate check before external Cuelinks HTTP call
+      const preDuplicate = await this.offerRepo.findDuplicateByCanonicalIdentity({
+        merchantId: merchant.id,
+        merchantSlug: merchant.slug,
+        canonicalIdentity,
+        rawUrl: urlValidation.url,
+        db: this.db,
+      });
+      if (preDuplicate) {
+        throw AppError.conflict(
+          'An active offer with this canonical merchant URL already exists in the catalog'
+        );
+      }
+
+      // 7. Convert affiliate link externally via existing backend service (never fails import on error)
+      const precomputedConversion = await this.offerSvc.resolveAffiliateConversion(
+        urlValidation.url,
+        {
+          subId1: preCheckedExistingProduct?.id,
+          subId2: merchant.slug,
+        }
+      );
+
+      // 8. Renew lock lease right before opening Prisma DB transaction
+      const renewed = await this.lockManager.renewLock(
+        lockKey,
+        lockResult.token,
+        this.IMPORT_LOCK_TTL_SECONDS
+      );
+      if (!renewed) {
+        throw AppError.conflict(
+          'Import distributed lock expired before database commit; please retry'
+        );
+      }
+
+      // 9. Persist Product (if new) + Offer (always DRAFT) + PriceHistory + AffiliateLink + AuditLog atomically
+      return await this.db.$transaction(async (tx) => {
+        const txDuplicate = await this.offerRepo.findDuplicateByCanonicalIdentity({
+          merchantId: merchant.id,
+          merchantSlug: merchant.slug,
+          canonicalIdentity,
+          rawUrl: urlValidation.url,
+          db: tx,
+        });
+        if (txDuplicate) {
+          throw AppError.conflict(
+            'An active offer with this canonical merchant URL already exists in the catalog'
+          );
+        }
+
+        let targetProduct: any;
+        if (mode === 'ATTACH_TO_EXISTING_PRODUCT') {
+          targetProduct = await this.productRepo.findById(existingProductId!, tx);
+          if (!targetProduct) {
+            throw AppError.notFound('Target existing product not found');
+          }
+          if (targetProduct.status === 'ARCHIVED') {
+            throw AppError.badRequest('Cannot attach a new offer to an ARCHIVED product');
+          }
+        } else {
+          const category = await this.categoryRepo.findById(newProductInput!.categoryId, tx);
+          if (!category || !category.isActive) {
+            throw AppError.badRequest('Specified category does not exist or is inactive');
+          }
+
+          const baseSlug =
+            slugifyProductTitle(newProductInput!.slug || normalizedProductTitle) ||
+            `product-${crypto.randomUUID().slice(0, 8)}`;
+          const existingBySlug = await this.productRepo.findBySlug(baseSlug, tx);
+          const uniqueSlug = existingBySlug
+            ? `${baseSlug}-${crypto.randomUUID().slice(0, 6)}`
+            : baseSlug;
+
+          targetProduct = await this.productSvc.createProduct(
+            {
+              name: normalizedProductTitle,
+              slug: uniqueSlug,
+              description: newProductInput!.description,
+              brand: newProductInput!.brand ?? undefined,
+              categoryId: newProductInput!.categoryId,
+              mainImage: newProductInput!.mainImage,
+              additionalImages: newProductInput!.additionalImages ?? [],
+              specifications: newProductInput!.specifications,
+            },
+            actorId,
+            tx
+          );
+        }
+
+        const createdOffer = await this.offerSvc.createOffer(
+          {
+            productId: targetProduct.id,
+            merchantId: merchant.id,
+            title: selectedOffer.title.trim().replace(/\s+/g, ' ').slice(0, 255),
+            originalPrice: effectiveOriginalPrice,
+            sellingPrice: selectedOffer.sellingPrice,
+            currency: 'INR',
+            couponCode: selectedOffer.couponCode,
+            originalUrl: urlValidation.url,
+            availability: selectedOffer.availability ?? 'IN_STOCK',
+            priceSource: 'serpapi_discovery',
+          },
+          actorId,
+          {
+            db: tx,
+            precomputedConversion,
+            precomputedIdentity: canonicalIdentity,
+            skipCanonicalLock: true,
+          }
+        );
+
+        await this.auditRepo.create(
+          {
+            actorUserId: actorId,
+            action: 'discovery.serpapi_import',
+            moduleName: MODULES.PRODUCT_DISCOVERY,
+            entityId: createdOffer.id,
+            metadata: {
+              mode,
+              productId: targetProduct.id,
+              offerId: createdOffer.id,
+              merchantId: merchant.id,
+              merchantSlug: merchant.slug,
+              canonicalKey: canonicalIdentity.canonicalKey,
+              googleProductId: selectedOffer.googleProductId ?? null,
+              resolutionSource: selectedOffer.resolutionSource ?? null,
+              originalUrlPreserved: createdOffer.originalUrl,
+              affiliateConversionStatus: createdOffer.conversionStatus,
+            },
+          },
+          tx
+        );
+
+        logger.info(
+          {
+            provider: 'serpapi',
+            action: 'importDiscovery',
+            mode,
+            productId: targetProduct.id,
+            offerId: createdOffer.id,
+            merchantSlug: merchant.slug,
+            conversionStatus: createdOffer.conversionStatus,
+          },
+          'Imported SerpAPI discovery selection into DRAFT catalog state'
+        );
+
+        return {
+          mode,
+          createdNewProduct: mode === 'CREATE_NEW_PRODUCT',
+          attachedToExistingProduct: mode === 'ATTACH_TO_EXISTING_PRODUCT',
+          product: targetProduct,
+          offer: createdOffer,
+          canonicalIdentity: {
+            canonicalKey: canonicalIdentity.canonicalKey,
+            canonicalUrl: canonicalIdentity.canonicalUrl,
+            extractedIdentifier: canonicalIdentity.extractedIdentifier,
+          },
+          affiliateConversion: {
+            conversionStatus: createdOffer.conversionStatus,
+            isAffiliated: createdOffer.isAffiliated,
+            affiliateUrl: createdOffer.affiliateUrl ?? null,
+            originalUrlPreserved: createdOffer.originalUrl,
+          },
+          message:
+            mode === 'CREATE_NEW_PRODUCT'
+              ? 'New product and merchant offer imported in DRAFT status for approval review'
+              : 'Merchant offer imported in DRAFT status and attached to existing product',
+        };
+      });
+    } catch (err: any) {
+      if (this.isUniqueConstraintError(err)) {
+        throw AppError.conflict(
+          'An active offer with this canonical merchant URL already exists in the catalog'
+        );
+      }
+      throw err;
+    } finally {
+      try {
+        await this.lockManager.releaseLock(lockKey, lockResult.token);
+      } catch {
+        // Safe cleanup: preserve primary transaction error if release fails
+      }
+    }
   }
 }
 

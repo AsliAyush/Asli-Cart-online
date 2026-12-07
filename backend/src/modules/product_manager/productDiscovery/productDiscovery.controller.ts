@@ -81,6 +81,15 @@ export class ProductDiscoveryController {
       }
     }
   }
+
+  async importSerpApiDiscovery(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const result = await serpApiDiscoveryService.importDiscovery(req.body, req.user!.id);
+      ResponseFormatter.created(res, result.message, result);
+    } catch (err) {
+      next(err);
+    }
+  }
 }
 
 export const productDiscoveryController = new ProductDiscoveryController();
