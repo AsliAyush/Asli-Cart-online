@@ -191,6 +191,7 @@ export function useSerpApiDiscovery() {
     (Boolean(nextToken) ||
       (stoppedReason !== "no_next_page" &&
         stoppedReason !== "empty_results" &&
+        stoppedReason !== "rate_limited" &&
         currentStart + (submittedRequest?.num ?? submittedRequest?.maxProducts ?? 10) <= 500));
 
   return {
