@@ -5,6 +5,15 @@ import { PrismaClient } from '@prisma/client';
 import { OfferRepository } from '../../src/repositories/offer.repository.js';
 import { extractMerchantCanonicalIdentity } from '../../src/utils/merchantCanonicalIdentity.js';
 import { createPrismaReadOnlyOfferBatchFetcher, runCanonicalBackfillDryRunAudit } from '../../src/utils/canonicalBackfillAudit.js';
+import {
+  EXPECTED_OFFER_INDEX_PREDICATE_EXPR,
+  OFFER_PARTIAL_UNIQUE_INDEX_NAME,
+  buildCreateOfferPartialUniqueIndexSql,
+  buildOfferPartialUniqueIndexCatalogQuerySql,
+  buildOfferPartialUniqueIndexMigrationStatements,
+  buildOfferPartialUniqueIndexPostconditionSql,
+  buildOfferPartialUniqueIndexPreconditionSql,
+} from '../../src/utils/offerCanonicalIndexGuard.js';
 
 function isVerifiedIsolatedLocalPostgresUrl(rawUrl?: string): boolean {
   if (!rawUrl || !rawUrl.trim()) return false;
@@ -347,6 +356,181 @@ describe.skipIf(!canRunPostgresIntegration)(
         pgClient
       );
       expect(rejected.status).toBe('REJECTED');
+    });
+
+    describe('Phase 2.5.6 Stage 1.3 Partial Unique Index Verification Guard (PostgreSQL 16)', () => {
+      async function dropTargetIndexIfExists() {
+        await pgClient.$executeRawUnsafe(
+          `DROP INDEX IF EXISTS "${ephemeralSchema}"."${OFFER_PARTIAL_UNIQUE_INDEX_NAME}"`
+        );
+      }
+
+      async function runMigrationStatementsInTx() {
+        const statements = buildOfferPartialUniqueIndexMigrationStatements(ephemeralSchema);
+        await pgClient.$transaction(async (tx) => {
+          for (const stmt of statements) {
+            await tx.$executeRawUnsafe(stmt);
+          }
+        });
+      }
+
+      afterAll(async () => {
+        await dropTargetIndexIfExists();
+      });
+
+      it('creates and verifies the partial unique index when missing on a fresh schema', async () => {
+        await dropTargetIndexIfExists();
+        await runMigrationStatementsInTx();
+
+        const rows = (await pgClient.$queryRawUnsafe(
+          buildOfferPartialUniqueIndexCatalogQuerySql(ephemeralSchema)
+        )) as any[];
+        const target = rows.find((r) => r.index_name === OFFER_PARTIAL_UNIQUE_INDEX_NAME);
+        expect(target).toBeDefined();
+        expect(target.table_schema).toBe(ephemeralSchema);
+        expect(target.table_name).toBe('offers');
+        expect(target.indisunique).toBe(true);
+        expect(target.indisvalid).toBe(true);
+        expect(target.indisready).toBe(true);
+        expect(target.indislive).toBe(true);
+        expect(target.indnkeyatts).toBe(2);
+        expect(target.indnatts).toBe(2);
+        expect(target.ordered_key_columns).toEqual(['merchantId', 'canonical_key']);
+        expect(target.predicate_expr).toBe(EXPECTED_OFFER_INDEX_PREDICATE_EXPR);
+
+        await dropTargetIndexIfExists();
+      });
+
+      it('passes cleanly when a valid concurrent index with exact schema, columns, and predicate already exists', async () => {
+        await dropTargetIndexIfExists();
+        await pgClient.$executeRawUnsafe(
+          buildCreateOfferPartialUniqueIndexSql({
+            schemaName: ephemeralSchema,
+            concurrently: true,
+            ifNotExists: false,
+          })
+        );
+
+        await expect(runMigrationStatementsInTx()).resolves.toBeUndefined();
+        await dropTargetIndexIfExists();
+      });
+
+      it('fails loudly when an existing index has wrong column order, extra columns, or INCLUDE columns', async () => {
+        const badDefinitions = [
+          `CREATE UNIQUE INDEX "${OFFER_PARTIAL_UNIQUE_INDEX_NAME}" ON "${ephemeralSchema}"."offers"("canonical_key", "merchantId") WHERE "canonical_key" IS NOT NULL AND "status" NOT IN ('REJECTED', 'EXPIRED')`,
+          `CREATE UNIQUE INDEX "${OFFER_PARTIAL_UNIQUE_INDEX_NAME}" ON "${ephemeralSchema}"."offers"("merchantId", "canonical_key", "status") WHERE "canonical_key" IS NOT NULL AND "status" NOT IN ('REJECTED', 'EXPIRED')`,
+          `CREATE UNIQUE INDEX "${OFFER_PARTIAL_UNIQUE_INDEX_NAME}" ON "${ephemeralSchema}"."offers"("merchantId", "canonical_key") INCLUDE ("status") WHERE "canonical_key" IS NOT NULL AND "status" NOT IN ('REJECTED', 'EXPIRED')`,
+        ];
+
+        for (const ddl of badDefinitions) {
+          await dropTargetIndexIfExists();
+          await pgClient.$executeRawUnsafe(ddl);
+          await expect(
+            pgClient.$executeRawUnsafe(buildOfferPartialUniqueIndexPreconditionSql(ephemeralSchema))
+          ).rejects.toThrow(/Precondition failed/);
+        }
+
+        await dropTargetIndexIfExists();
+      });
+
+      it('fails loudly when an existing index has a wrong or missing partial predicate', async () => {
+        const badPredicates = [
+          `CREATE UNIQUE INDEX "${OFFER_PARTIAL_UNIQUE_INDEX_NAME}" ON "${ephemeralSchema}"."offers"("merchantId", "canonical_key") WHERE "canonical_key" IS NOT NULL AND "status" NOT IN ('REJECTED')`,
+          `CREATE UNIQUE INDEX "${OFFER_PARTIAL_UNIQUE_INDEX_NAME}" ON "${ephemeralSchema}"."offers"("merchantId", "canonical_key") WHERE "canonical_key" IS NOT NULL AND "status" NOT IN ('REJECTED', 'EXPIRED', 'PAUSED')`,
+          `CREATE UNIQUE INDEX "${OFFER_PARTIAL_UNIQUE_INDEX_NAME}" ON "${ephemeralSchema}"."offers"("merchantId", "canonical_key")`,
+        ];
+
+        for (const ddl of badPredicates) {
+          await dropTargetIndexIfExists();
+          await pgClient.$executeRawUnsafe(ddl);
+          await expect(
+            pgClient.$executeRawUnsafe(buildOfferPartialUniqueIndexPreconditionSql(ephemeralSchema))
+          ).rejects.toThrow(/Precondition failed/);
+        }
+
+        await dropTargetIndexIfExists();
+      });
+
+      it('fails loudly when an existing index with the target name is non-unique', async () => {
+        await dropTargetIndexIfExists();
+        await pgClient.$executeRawUnsafe(`
+          CREATE INDEX "${OFFER_PARTIAL_UNIQUE_INDEX_NAME}"
+          ON "${ephemeralSchema}"."offers"("merchantId", "canonical_key")
+          WHERE "canonical_key" IS NOT NULL AND "status" NOT IN ('REJECTED', 'EXPIRED')
+        `);
+
+        await expect(
+          pgClient.$executeRawUnsafe(buildOfferPartialUniqueIndexPreconditionSql(ephemeralSchema))
+        ).rejects.toThrow(/Precondition failed/);
+
+        await dropTargetIndexIfExists();
+      });
+
+      it('fails loudly when a previous CONCURRENTLY build left a real INVALID index (indisvalid = false)', async () => {
+        await dropTargetIndexIfExists();
+        const dupId = extractMerchantCanonicalIdentity('https://www.amazon.in/dp/B0PGINV001', 'amazon');
+        const o1 = await offerRepo.create(
+          {
+            productId: 'prod-it-1',
+            merchantId: 'merch-amazon',
+            title: 'PG Concurrent Invalid 1',
+            originalPrice: 1000,
+            sellingPrice: 800,
+            discountPercentage: 20,
+            originalUrl: 'https://www.amazon.in/dp/B0PGINV001',
+            canonicalKey: dupId.canonicalKey,
+            canonicalUrl: dupId.canonicalUrl,
+            createdById: 'user-pm-1',
+          },
+          pgClient
+        );
+        const o2 = await offerRepo.create(
+          {
+            productId: 'prod-it-1',
+            merchantId: 'merch-amazon',
+            title: 'PG Concurrent Invalid 2',
+            originalPrice: 1000,
+            sellingPrice: 790,
+            discountPercentage: 21,
+            originalUrl: 'https://www.amazon.in/dp/B0PGINV001?tag=dup',
+            canonicalKey: dupId.canonicalKey,
+            canonicalUrl: dupId.canonicalUrl,
+            createdById: 'user-pm-1',
+          },
+          pgClient
+        );
+
+        try {
+          await expect(
+            pgClient.$executeRawUnsafe(
+              buildCreateOfferPartialUniqueIndexSql({
+                schemaName: ephemeralSchema,
+                concurrently: true,
+                ifNotExists: false,
+              })
+            )
+          ).rejects.toThrow();
+
+          // Confirm PostgreSQL actually recorded an INVALID index artifact
+          const rows = (await pgClient.$queryRawUnsafe(
+            buildOfferPartialUniqueIndexCatalogQuerySql(ephemeralSchema)
+          )) as any[];
+          const invalidIdx = rows.find((r) => r.index_name === OFFER_PARTIAL_UNIQUE_INDEX_NAME);
+          expect(invalidIdx).toBeDefined();
+          expect(invalidIdx.indisvalid).toBe(false);
+
+          // Precondition AND postcondition guards must both reject the INVALID index loudly
+          await expect(
+            pgClient.$executeRawUnsafe(buildOfferPartialUniqueIndexPreconditionSql(ephemeralSchema))
+          ).rejects.toThrow(/Precondition failed/);
+          await expect(
+            pgClient.$executeRawUnsafe(buildOfferPartialUniqueIndexPostconditionSql(ephemeralSchema))
+          ).rejects.toThrow(/Postcondition failed/);
+        } finally {
+          await dropTargetIndexIfExists();
+          await pgClient.offer.deleteMany({ where: { id: { in: [o1.id, o2.id] } } });
+        }
+      });
     });
   }
 );
