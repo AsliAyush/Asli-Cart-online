@@ -99,6 +99,13 @@ jobs:
           REDIS_URL: redis://localhost:6379
         run: npx vitest run --config vitest.integration.config.ts tests/integration/distributedLock.redis.integration.test.ts tests/integration/serpapiBudget.redis.integration.test.ts --reporter=verbose
 
+      - name: Run combined PostgreSQL + Redis E2E integration tests
+        env:
+          TEST_POSTGRES_URL: postgresql://postgres:postgres@localhost:5432/aslicart_test
+          TEST_REDIS_URL: redis://localhost:6379
+          REDIS_URL: redis://localhost:6379
+        run: npx vitest run --config vitest.integration.config.ts tests/integration/serpapiE2e.postgresRedis.integration.test.ts --reporter=verbose
+
       - name: Run TypeScript typecheck
         run: npx tsc --noEmit
 
